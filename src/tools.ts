@@ -37,6 +37,7 @@ export async function impactOf(repo: string, changeId: string): Promise<Impact[]
     const surface = r.down.map(surfaceNode) as GNode[];
     const leaf = surface[surface.length - 1];
     const ups = await query(Q.IMPACT_UP, [g, csId]);
+    if (!ups.length) continue; // call site's function is not indexed
     const cs = ups[0].cs;
     const csNode = node('CallSite', cs);
     const toCallSite = r.alias // leaf <- (alias) <- call site
@@ -185,7 +186,7 @@ export async function migrationBatches(args: { repo: string }) {
   return { batches, path: first?.path ?? [] };
 }
 
-/** Content id: 64 bits of sha256, so two different recipes cannot be made to share an id (a 32-bit hash could be). */
+/** Content id: 64 bits of sha256, so two different ids cannot be made to share an id (a 32-bit hash could be). */
 function shortHash(...parts: string[]): string {
   return createHash('sha256').update(parts.join('\0')).digest('hex').slice(0, 16);
 }
@@ -219,7 +220,10 @@ export async function recordDecision(args: { repo: string; finding_id: string; k
 export async function recall(args: { repo: string; finding_id?: string; change_id?: string }) {
   let findings: string[] = [];
   if (args.finding_id) findings = [(await getFinding(args.repo, args.finding_id)).id];
-  else if (args.change_id) findings = (await listFindings({ repo: args.repo })).findings.filter((f) => f.change.id === args.change_id).map((f) => f.id);
+  else if (args.change_id) {
+    findings = (await listFindings({ repo: args.repo })).findings.filter((f) => f.change.id === args.change_id).map((f) => f.id);
+    if (!findings.length) return { decisions: [], path: [] }; // [] would mean "all decisions"
+  }
   return {
     decisions: await query(Q.RECALL, [graphName(args.repo), findings]),
     path: args.finding_id ? (await explainPath({ repo: args.repo, finding_id: args.finding_id })).path : [],

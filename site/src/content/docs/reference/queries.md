@@ -33,7 +33,7 @@ SELECT url FROM repos WHERE name = $1
 Repos in the database. Used by: web server, MCP server.
 
 ```sql
-SELECT name FROM repos ORDER BY name
+SELECT name FROM repos ORDER BY name COLLATE "C"
 ```
 
 ### UPSERT_FILES
@@ -522,5 +522,5 @@ Decisions on the given findings, or on all of them when the list is empty. Param
 ```sql
 SELECT finding, id, kind, reason, agent, client, at FROM decisions
 WHERE repo = $1 AND (cardinality($2::text[]) = 0 OR finding = ANY($2::text[]))
-ORDER BY at DESC, id
+ORDER BY at DESC, id COLLATE "C" LIMIT 50
 ```

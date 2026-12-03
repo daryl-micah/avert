@@ -17,7 +17,7 @@ ON CONFLICT (name) DO UPDATE SET url = EXCLUDED.url, indexed_at = EXCLUDED.index
 export const REPO_URL = `SELECT url FROM repos WHERE name = $1`;
 
 /** Repos in the database. Used by: web server, MCP server. */
-export const LIST_REPOS = `SELECT name FROM repos ORDER BY name`;
+export const LIST_REPOS = `SELECT name FROM repos ORDER BY name COLLATE "C"`;
 
 /** Upsert files. Params: repo, rows, run. Used by: indexer. */
 export const UPSERT_FILES = `
@@ -370,4 +370,4 @@ RETURNING id`;
 export const RECALL = `
 SELECT finding, id, kind, reason, agent, client, at FROM decisions
 WHERE repo = $1 AND (cardinality($2::text[]) = 0 OR finding = ANY($2::text[]))
-ORDER BY at DESC, id`;
+ORDER BY at DESC, id COLLATE "C" LIMIT 50`;
