@@ -63,7 +63,8 @@ the hosted web user can hold no write permission. `.env` is gitignored.
 
 ## Branches and environments
 
-Work lands on `dev`; `main` is the public release and is not pushed to directly. Each branch deploys on push:
+Work lands on `dev`; `main` is the public release and is not pushed to directly. Don't open pull requests until the project has
+collaborators: merge work branches straight into `dev`. GitHub issues only document milestones. Each branch deploys on push:
 
 | Branch | Azure Container App (rg `avert`, uaenorth) | Image tag | Docs site (Vercel project `avert`, root `site/`) |
 |---|---|---|---|
