@@ -6,9 +6,16 @@ retrieved: 2026-10-16
 models:
   - { id: gpt-4o-2024-08-06,  announced: 2026-10-14, retires: 2027-01-14, replacement: gpt-6-luna }
   - { id: gpt-4o-2024-05-13,  announced: 2026-04-22, retires: 2026-10-23, replacement: gpt-5.6-sol }
+  - { id: gpt-4-turbo-2024-04-09, announced: 2026-04-22, retires: 2026-10-23, replacement: gpt-5.6-sol }
+  - { id: gpt-4-1106-preview, announced: 2026-04-22, retires: 2026-10-23, replacement: gpt-5.6-sol }
+  - { id: gpt-3.5-turbo-0125, announced: 2026-04-22, retires: 2026-10-23, replacement: gpt-5.6-terra }
   - { id: gpt-4-turbo,        announced: 2026-04-22, retires: 2026-10-23, replacement: gpt-5.6-sol }
   - { id: gpt-4-0613,         announced: 2026-04-22, retires: 2026-10-23, replacement: gpt-5.6-sol }
   - { id: gpt-3.5-turbo,      announced: 2026-04-22, retires: 2026-10-23, replacement: gpt-5.6-terra }
   - { id: chatgpt-4o-latest,  announced: 2025-11-18, retires: 2026-02-17, replacement: gpt-5.1-chat-latest }
   - { id: gpt-4-32k,          announced: 2024-06-06, retires: 2025-06-06, replacement: gpt-4o }
-aliases: []
+aliases:
+  - alias: gpt-4
+    resolves_to: gpt-4-0613
+    source_url: https://developers.openai.com/api/docs/deprecations
+    note: Listed with gpt-4-0613 in the same deprecation row (shutdown 2026-10-23).
