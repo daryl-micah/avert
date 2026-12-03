@@ -38,8 +38,4 @@ describe('graphName', () => {
     expect(graphName('git@github.com:vercel/next.js.git')).toBe('avert:vercel__next-js');
     expect(graphName('https://github.com/a/b/tree/main')).toBe('avert:a__b');
   });
-  it('never resolves a repository to the shared recipe graph', () => {
-    expect(() => graphName('avert:shared')).toThrow(/shared/);
-    expect(() => graphName('/tmp/shared')).toThrow(/shared/);
-  });
 });

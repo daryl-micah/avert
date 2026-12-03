@@ -17,5 +17,5 @@ COPY data ./data
 ENV NODE_ENV=production PORT=8080 HOST=0.0.0.0
 EXPOSE 8080
 USER node
-# Read-only demo: graphs live in FalkorDB Cloud (FALKORDB_URL is a Container Apps secret).
+# Read-only demo: data lives in Postgres (DATABASE_URL is a Container Apps secret, AVERT_READ_ONLY=1).
 CMD ["node", "dist/cli.js", "web"]

@@ -1,5 +1,5 @@
-// Generates the two reference pages from the source of truth: src/queries.ts (Cypher + algorithm calls,
-// with their doc comments) and src/registry.ts (the MCP tools). Run: pnpm docs:gen
+// Generates the two reference pages from the source of truth: src/queries.ts (SQL,
+// with its doc comments) and src/registry.ts (the MCP tools). Run: pnpm docs:gen
 import { readFileSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
 import { TOOLS } from '../src/registry.js';
@@ -14,12 +14,12 @@ const heads = [...src.matchAll(section)].map((m) => ({ at: m.index!, text: m[1].
 
 let md = `---
 title: Query reference
-description: Every Cypher query and graph algorithm call Avert depends on, generated from src/queries.ts.
+description: Every SQL statement Avert depends on, generated from src/queries.ts.
 ---
 
 Generated from [\`src/queries.ts\`](https://github.com/daryl-micah/avert/blob/main/src/queries.ts) by \`pnpm docs:gen\`. Do not edit by hand.
-Each entry says what the query is for and which tool or component uses it. Graph algorithms are FalkorDB's built-ins
-(\`algo.pageRank\`, \`algo.WCC\`).
+Each entry says what the query is for and which tool or component uses it. Parameters are positional and \`$1\` is always the
+repo. PageRank and connected components run in the application over the edge lists the queries return.
 `;
 let lastHead = '';
 for (const m of src.matchAll(query)) {
@@ -33,7 +33,7 @@ for (const m of src.matchAll(query)) {
   let body = m[3].trim();
   if (body.startsWith('[')) body = body.replace(/^\[\s*|\s*\]$/g, '').split(/`,\s*`/).map((q) => q.replace(/^`|`$/g, '').trim()).join('\n\n// next statement\n');
   else body = body.replace(/^`|`$/g, '').trim();
-  md += `\n### ${m[2]}\n\n${doc}\n\n\`\`\`cypher\n${body}\n\`\`\`\n`;
+  md += `\n### ${m[2]}\n\n${doc}\n\n\`\`\`sql\n${body}\n\`\`\`\n`;
 }
 writeFileSync(out('queries.md'), md);
 
@@ -47,7 +47,7 @@ Generated from [\`src/registry.ts\`](https://github.com/daryl-micah/avert/blob/m
 The MCP server and the built-in agents use this same list. Every tool takes an optional \`repo\` (a local path or GitHub URL; defaults
 to \`AVERT_REPO\` or the working directory). Results carry a \`path\`: the ordered steps from the change to the route, with file and line.
 
-Tools marked **write** change the graph or call GitHub, so the hosted read-only endpoint does not expose them.
+Tools marked **write** change the database or call GitHub, so the hosted read-only endpoint does not expose them.
 
 | Tool | Access | What it does |
 |---|---|---|

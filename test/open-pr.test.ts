@@ -2,15 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const finding = { id: 'f1', kind: 'retired', change: { id: 'c1', summary: 'gpt-4 retired', source_url: 'https://example.com' }, callsite: { file: 'a.py', line: 1 }, routes: [], owners: [] };
 vi.mock('../src/db.js', () => ({
-  graph: async () => ({}),
-  run: async () => [{ t: { labels: ['Value'], properties: { value: 'gpt-4' } }, rep: { properties: { value: 'gpt-5' } }, alias: null }],
+  graphName: (r: string) => r,
+  query: async () => [{ t: { kind: 'value', value: 'gpt-4' }, rep: { value: 'gpt-5' }, alias: null }],
 }));
 vi.mock('../src/tools.js', () => ({
   explainPath: async () => ({ finding, path: [] }),
   listFindings: async () => ({ findings: [finding] }),
   listChanges: async () => ({ changes: [{ id: 'c1', kind: 'retired', provider: 'openai' }] }),
   migrationBatches: async () => ({ batches: [] }),
-  recall: async () => ({ recipes: [] }),
   setStatus: async () => {},
 }));
 const { openPr } = await import('../src/actions/github.js');

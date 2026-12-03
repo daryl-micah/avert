@@ -1,4 +1,4 @@
-// Act 3: two different MCP clients, one graph. Client A records a decision; client B (a fresh process
+// Act 3: two different MCP clients, one database. Client A records a decision; client B (a fresh process
 // connection with a different client name) calls `recall` with no hints and must get it back.
 // Usage: tsx scripts/act3.ts <repo>
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -29,8 +29,7 @@ const b = await connect('cursor');
 const mem = await call(b, 'recall', {});
 await b.close();
 const hit = mem.decisions.find((d: any) => d.finding === target.id && d.kind === 'defer');
-console.log(`cursor: recall() returned ${mem.decisions.length} decisions, ${mem.sessions.length} sessions`);
+console.log(`cursor: recall() returned ${mem.decisions.length} decisions`);
 if (!hit) throw new Error('cursor did not see the decision made by claude-code');
 console.log(`cursor: saw "${hit.kind}" by ${hit.agent}: "${hit.reason}"`);
-console.log('sessions:', mem.sessions.map((s: any) => `${s.agent} (${s.at})`).join(', '));
 process.exit(0);

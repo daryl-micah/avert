@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { graph, run } from '../db.js';
+import { graphName, query } from '../db.js';
+import * as Q from '../queries.js';
 import { render, type Step } from '../path.js';
-import { explainPath, listChanges, listFindings, migrationBatches, recall, setStatus } from '../tools.js';
+import { explainPath, listChanges, listFindings, migrationBatches, setStatus } from '../tools.js';
 
 // Actions: one GitHub issue per migration batch, and a pull request when the fix is mechanical
-// (the change names a replacement value or param, or a saved recipe covers it).
+// (the change names a replacement value or param).
 
 function token(): string {
   const t = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
@@ -63,28 +64,20 @@ export async function openIssue(args: { repo: string; batch_id: string }) {
 export interface Edit { from: string; to: string; kind: 'value' | 'param' }
 
 /**
- * The mechanical edit for a finding: a REPLACEMENT value/param on the change, or a saved recipe
- * (repo or shared). Returns undefined when neither exists; then only an issue is possible.
+ * The mechanical edit for a finding: a REPLACEMENT value/param on the change. Returns undefined
+ * when it names none; then only an issue is possible.
  */
-export async function plannedEdit(repo: string, findingId: string): Promise<(Edit & { source: string; recipe?: string }) | undefined> {
-  const g = await graph(repo);
-  const [r] = await run(g, `
-    MATCH (f:Finding {id: $id})-[:CAUSED_BY]->(c:ChangeEvent)-[:AFFECTS]->(t)
-    OPTIONAL MATCH (c)-[:REPLACEMENT]->(rep)
-    OPTIONAL MATCH (f)-[:AT]->(:CallSite)-[:PASSES]->(alias:Value)-[:RESOLVES_TO]->(t)
-    RETURN t, rep, alias`, { id: findingId });
+export async function plannedEdit(repo: string, findingId: string): Promise<(Edit & { source: string }) | undefined> {
+  const [r] = await query(Q.PLANNED_EDIT, [graphName(repo), findingId]);
   if (r?.rep) {
-    const t = r.t.properties, rep = r.rep.properties;
-    if (r.t.labels[0] === 'Value') return { kind: 'value', from: r.alias?.properties.value ?? t.value, to: rep.value, source: 'replacement' }; // the call site may pass an alias that resolves to the retired value
-    if (r.t.labels[0] === 'Param') return { kind: 'param', from: t.name, to: rep.name, source: 'replacement' };
+    const t = r.t, rep = r.rep;
+    if (t.kind === 'value') return { kind: 'value', from: r.alias?.value ?? t.value, to: rep.value, source: 'replacement' }; // the call site may pass an alias that resolves to the retired value
+    if (t.kind === 'param') return { kind: 'param', from: t.name, to: rep.name, source: 'replacement' };
   }
-  const { recipes } = await recall({ repo, finding_id: findingId });
-  const rec = recipes[0];
-  if (rec) return { kind: /^[a-z_]+$/.test(rec.from) ? 'param' : 'value', from: rec.from, to: rec.to, source: `recipe (${rec.scope})`, recipe: rec.id };
   return undefined;
 }
 
-// Recipes can come from an LLM or the shared graph, so an edit may only write an identifier or a model-id-like literal into code.
+// An edit may only write an identifier or a model-id-like literal into code.
 const PARAM = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const VALUE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
 
@@ -144,7 +137,7 @@ export async function openPr(args: { repo: string; finding_id: string }) {
   const { finding, path } = await explainPath({ repo: args.repo, finding_id: args.finding_id });
   if (finding.kind === 'added') throw new Error('Added capabilities produce notices, never pull requests.');
   const edit = await plannedEdit(args.repo, args.finding_id);
-  if (!edit) throw new Error(`No replacement or recipe for "${finding.change.summary}"; open an issue instead (open_issue) or save a recipe first.`);
+  if (!edit) throw new Error(`No replacement for "${finding.change.summary}"; open an issue instead (open_issue).`);
   const target = await githubRepo(args.repo);
   const prefix = process.env.AVERT_GITHUB_PATH_PREFIX ?? '';
   const meta = await gh('GET', `/repos/${target}`);

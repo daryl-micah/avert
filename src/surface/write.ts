@@ -1,12 +1,11 @@
-import type { Graph } from 'falkordb';
-import { run } from '../db.js';
+import { query } from '../db.js';
 import * as Q from '../queries.js';
 import { ids, provider as providerInfo, snake } from './providers.js';
 
 export interface OpRef { provider: string; resource: string[]; method: string; params: string[] }
 
 /** MERGE the Provider -> Resource* -> Operation -> Param path for each operation. Shared by indexer and SDK differ. */
-export async function writeSurface(g: Graph, ops: OpRef[]): Promise<void> {
+export async function writeSurface(g: string, ops: OpRef[]): Promise<void> {
   const provs = new Map<string, { id: string; name: string }>();
   const levels: Map<string, { id: string; name: string; parent: string; provider: string }>[] = [];
   const operations = new Map<string, { id: string; name: string; parent: string; provider: string }>();
@@ -25,8 +24,9 @@ export async function writeSurface(g: Graph, ops: OpRef[]): Promise<void> {
     for (const p of o.params) params.set(ids.param(opId, p), { id: ids.param(opId, p), name: snake(p), op: opId });
   }
 
-  await run(g, Q.UPSERT_PROVIDERS, { rows: [...provs.values()] });
-  for (const level of levels) await run(g, Q.UPSERT_RESOURCES, { rows: [...level.values()] });
-  await run(g, Q.UPSERT_OPERATIONS, { rows: [...operations.values()] });
-  if (params.size) await run(g, Q.UPSERT_PARAMS, { rows: [...params.values()] });
+  const write = (q: string, rows: unknown[]) => query(q, [g, JSON.stringify(rows)]);
+  await write(Q.UPSERT_PROVIDERS, [...provs.values()]);
+  for (const level of levels) await write(Q.UPSERT_RESOURCES, [...level.values()]);
+  await write(Q.UPSERT_OPERATIONS, [...operations.values()]);
+  if (params.size) await write(Q.UPSERT_PARAMS, [...params.values()]);
 }

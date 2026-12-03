@@ -4,7 +4,7 @@
   "description": "Knows every external API your code calls, sees when a provider changes one, traces what it breaks.",
   "keywords": [
     "mcp",
-    "falkordb",
+    "postgres",
     "api-changes",
     "deprecation",
     "sdk",
@@ -34,18 +34,19 @@
   },
   "scripts": {
     "avert": "tsx src/cli.ts",
-    "build": "tsc -p . && cp src/web/index.html dist/web/",
+    "build": "tsc -p . && cp src/web/index.html dist/web/ && cp -r src/sql dist/",
     "typecheck": "tsc -p . --noEmit",
     "test": "vitest run",
     "docs:gen": "tsx scripts/gen-docs.ts",
     "prepack": "npm run build"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.1",
     "@hono/node-server": "^2.1.5",
     "@modelcontextprotocol/sdk": "^1.32.1",
-    "falkordb": "^6.8.0",
     "hono": "^4.13.13",
     "openai": "^7.34.0",
+    "pg": "^8.23.1",
     "tree-sitter-python": "^0.25.0",
     "tree-sitter-typescript": "^0.23.2",
     "web-tree-sitter": "^0.27.1",
@@ -54,6 +55,7 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
+    "@types/pg": "^8.23.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.0.4"

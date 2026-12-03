@@ -7,7 +7,7 @@ import * as T from './tools.js';
 // The one list of Avert tools. The MCP server exposes it to coding agents; the watcher and
 // migrator agents hand the same definitions to the LLM. Every result carries `path`.
 
-export interface Ctx { agent: string; sessionId: string }
+export interface Ctx { agent: string }
 export interface ToolDef {
   name: string;
   description: string;
@@ -63,27 +63,19 @@ export const TOOLS: ToolDef[] = [
     finding_id: z.string(), kind: z.enum(T.DECISION_KINDS), reason: z.string(),
   }, (a, ctx) => T.recordDecision({ ...a, agent: ctx.agent, client: ctx.agent }), true),
 
-  def('recall', 'Recall memory: decisions and sessions (episodic) and migration recipes (procedural, from this repo and the shared graph). With no ids, returns recent history. Call this first.', {
+  def('recall', 'Recall earlier decisions about a finding or change. With no ids, returns every decision in the repo. Call this first.', {
     finding_id: z.string().optional(), change_id: z.string().optional(),
-  }, (a, ctx) => T.recall({ ...a, session_id: ctx.sessionId })),
+  }, (a) => T.recall(a)),
 
   def('sdk_params', "Params of a finding's operation in the provider's latest SDK, with doc text and deprecation flags. Use it to choose a replacement when a change names none.", {
     finding_id: z.string(),
   }, (a) => T.sdkParams(a), true),
 
-  def('save_recipe', 'Save how a change was fixed (from -> to: a param name or literal value, with steps) so the next matching migration reuses it.', {
-    change_id: z.string(), from: z.string(), to: z.string(), steps: z.string(), callsite_id: z.string().optional(),
-  }, (a, ctx) => T.saveRecipe({ ...a, agent: ctx.agent }), true),
-
-  def('publish_recipe', 'Publish a repo recipe to the shared graph so other repositories hit by the same change are offered it.', {
-    recipe_id: z.string(),
-  }, (a, ctx) => T.publishRecipe({ ...a, agent: ctx.agent }), true),
-
   def('open_issue', 'Open one GitHub issue for a migration batch, with every path as evidence.', {
     batch_id: z.string().describe('Batch id from migration_batches'),
   }, (a) => openIssue(a), true),
 
-  def('open_pr', 'Open a GitHub pull request fixing one finding, when the change names a replacement or a recipe covers it. Never merges.', {
+  def('open_pr', 'Open a GitHub pull request fixing one finding, when the change names a replacement. Never merges.', {
     finding_id: z.string(),
   }, (a) => openPr(a), true),
 ];
@@ -91,16 +83,11 @@ export const TOOLS: ToolDef[] = [
 export const repoOf = (r?: string) => r ?? process.env.AVERT_REPO ?? process.cwd();
 export const repoArg = z.string().optional().describe('Repository: local path or GitHub URL. Defaults to AVERT_REPO or the working directory.');
 
-/** Run a tool by name with validated args; logs the session and the findings it touched. */
-export async function callTool(name: string, raw: Record<string, unknown>, ctx: Ctx, opts: { log?: boolean } = {}) {
+/** Run a tool by name with validated args. */
+export async function callTool(name: string, raw: Record<string, unknown>, ctx: Ctx) {
   const t = TOOLS.find((x) => x.name === name);
   if (!t) throw new Error(`Unknown tool ${name}`);
   const args: Record<string, any> = z.object({ repo: repoArg, ...t.shape }).parse(raw);
   const repo = repoOf(args.repo as string | undefined);
-  const result = await t.run({ ...args, repo }, ctx);
-  if (opts.log !== false) {
-    const touched = new Set<string>([args.finding_id, result?.finding?.id, result?.finding_id, ...(Array.isArray(result?.findings) ? result.findings : []).slice(0, 20).map((f: any) => f?.id ?? f)].filter((x): x is string => typeof x === 'string'));
-    await T.logSession({ repo, session_id: ctx.sessionId, agent: ctx.agent, client: ctx.agent, findings: [...touched] }).catch(() => {});
-  }
-  return result;
+  return t.run({ ...args, repo }, ctx);
 }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { connect, graph, graphName, run, SHARED_GRAPH } from './db.js';
+import { graphName, query, type Row } from './db.js';
 import { backward, forward, join, step, type GNode, type Step } from './path.js';
 import * as Q from './queries.js';
 import { latest } from './surface/fetch.js';
@@ -7,7 +7,7 @@ import { provider as providerInfo } from './surface/providers.js';
 import { surfaceOf } from './surface/sdk-diff.js';
 
 // Domain tools. The MCP server, the agents and the hosted demo all call these functions,
-// so there is one implementation of every graph operation.
+// so there is one implementation of every storage operation.
 
 export interface Impact {
   callsite: { id: string; file: string; line: number; snippet: string; provider: string };
@@ -16,10 +16,15 @@ export interface Impact {
   path: Step[];              // change -> surface -> call site -> function chain -> route
 }
 
+// The queries return rows; path.ts renders nodes by label, so rows are wrapped back into labelled nodes here.
+const node = (label: string, properties: Row): GNode => ({ labels: [label], properties });
+const surfaceNode = (s: Row): GNode => node(s.kind[0].toUpperCase() + s.kind.slice(1), s);
+const edge = (relationshipType: string) => ({ relationshipType });
+
 /** Change -> call sites (down the surface), then call site -> routes and owners (up the call chain). */
 export async function impactOf(repo: string, changeId: string): Promise<Impact[]> {
-  const g = await graph(repo);
-  const down = await run(g, Q.IMPACT_DOWN, { change: changeId });
+  const g = graphName(repo);
+  const down = await query(Q.IMPACT_DOWN, [g, changeId]);
   // a call site can be reached several ways (operation, param, value); keep the most specific (longest surface walk)
   const best = new Map<string, (typeof down)[number]>();
   for (const r of down) {
@@ -28,23 +33,27 @@ export async function impactOf(repo: string, changeId: string): Promise<Impact[]
   }
   const out: Impact[] = [];
   for (const [csId, r] of best) {
-    const changeStep = { ...step(r.c), edge: '-AFFECTS->' };
-    const surface = forward(r.down, r.downEdges);
-    const toCallSite = backward(r.via, r.viaEdges); // leaf <- (alias) <- call site
-    const ups = await run(g, Q.IMPACT_UP, { callsite: csId });
-    const cs = ups[0].cs.properties;
-    const fnStep = (n: GNode) => step(n);
+    const changeStep = { ...step(node('ChangeEvent', r.c)), edge: '-AFFECTS->' };
+    const surface = r.down.map(surfaceNode) as GNode[];
+    const leaf = surface[surface.length - 1];
+    const ups = await query(Q.IMPACT_UP, [g, csId]);
+    const cs = ups[0].cs;
+    const csNode = node('CallSite', cs);
+    const toCallSite = r.alias // leaf <- (alias) <- call site
+      ? backward([csNode, surfaceNode(r.alias), leaf], [edge(r.rel), edge('RESOLVES_TO')])
+      : backward([csNode, leaf], [edge(r.rel)]);
     const routes: string[] = [];
     let upPath: Step[] = [];
     for (const u of ups) {
-      if (!u.up) continue;
-      routes.push(`${u.r.properties.method} ${u.r.properties.path}`);
-      const seg = backward(u.up.nodes, u.up.edges); // function <- ... <- handler <- route
+      if (!u.r) continue;
+      routes.push(`${u.r.method} ${u.r.path}`);
+      const chain = u.chain.map((f: Row) => node('Function', f));
+      const seg = backward([node('Route', u.r), ...chain], [edge('HANDLED_BY'), ...chain.slice(1).map(() => edge('CALLS'))]); // function <- ... <- handler <- route
       if (!upPath.length || seg.length > upPath.length) upPath = seg;
     }
-    if (!upPath.length) upPath = [fnStep(ups[0].f)];
+    if (!upPath.length) upPath = [step(node('Function', ups[0].f))];
     const owners: string[] = ups[0].owners ?? [];
-    const path = join([changeStep, ...surface], toCallSite, [{ ...step(ups[0].cs), edge: '<-HAS_CALL_SITE-' }, ...upPath]);
+    const path = join([changeStep, ...forward(surface, surface.slice(1).map(() => edge('HAS')))], toCallSite, [{ ...step(csNode), edge: '<-HAS_CALL_SITE-' }, ...upPath]);
     if (owners.length) {
       path[path.length - 1] = { ...path[path.length - 1], edge: `(file ${cs.file}) <-OWNS-` };
       path.push({ kind: 'Team', id: owners[0], label: owners.join(', ') });
@@ -55,11 +64,10 @@ export async function impactOf(repo: string, changeId: string): Promise<Impact[]
 }
 
 export async function listChanges(args: { repo: string; kind?: string; provider?: string }) {
-  const g = await graph(args.repo);
-  const rows = await run(g, Q.LIST_CHANGES, { kind: args.kind ?? null, provider: args.provider ?? null });
+  const rows = await query(Q.LIST_CHANGES, [graphName(args.repo), args.kind ?? null, args.provider ?? null]);
   return {
     changes: rows.map((r) => {
-      const c = r.c.properties;
+      const c = r.c;
       return { id: c.id, kind: c.kind, severity: c.severity, provider: c.provider, summary: c.summary, effective_date: c.effective_date ?? null, source: c.source, source_url: c.source_url, targets: r.targets, replacements: r.replacements, release: r.release ?? null };
     }),
   };
@@ -84,7 +92,7 @@ export async function blastRadius(args: { repo: string; change_id: string }) {
 const SEVERITY_WEIGHT: Record<string, number> = { high: 3, medium: 2, low: 1, info: 0 };
 
 function findingSummary(r: any) {
-  const f = r.f.properties, cs = r.cs.properties, c = r.c.properties;
+  const f = r.f, cs = r.cs, c = r.c;
   return {
     id: f.id, status: f.status, claimed_by: f.claimed_by ?? null, kind: f.kind, severity: f.severity, batch: f.batch ?? null,
     change: { id: c.id, summary: c.summary, effective_date: c.effective_date ?? null, source_url: c.source_url },
@@ -94,12 +102,11 @@ function findingSummary(r: any) {
 }
 
 export async function listFindings(args: { repo: string; status?: string }) {
-  const g = await graph(args.repo);
-  return { findings: (await run(g, Q.LIST_FINDINGS, { status: args.status ?? null, id: null })).map(findingSummary) };
+  return { findings: (await query(Q.LIST_FINDINGS, [graphName(args.repo), args.status ?? null, null])).map(findingSummary) };
 }
 
 async function getFinding(repo: string, id: string) {
-  const rows = await run(await graph(repo), Q.LIST_FINDINGS, { status: null, id });
+  const rows = await query(Q.LIST_FINDINGS, [graphName(repo), null, id]);
   if (!rows.length) throw new Error(`No finding ${id} in ${repo}`);
   return findingSummary(rows[0]);
 }
@@ -115,14 +122,14 @@ export async function explainPath(args: { repo: string; finding_id: string }) {
  * function on the call chain, so a shared helper on many paths outranks a leaf.
  */
 export async function rankFindings(args: { repo: string; status?: string }) {
-  const g = await graph(args.repo);
-  const pr = new Map((await run(g, Q.PAGERANK)).map((r) => [r.id as string, r.score as number]));
+  const g = graphName(args.repo);
+  const pr = pageRank((await query(Q.FUNCTION_IDS, [g])).map((r) => r.id), await query(Q.CALL_EDGES, [g]));
   const findings = (await listFindings({ repo: args.repo, status: args.status })).findings.filter((f) => f.status !== 'done');
   const now = Date.now();
   const ranked = [];
   for (const f of findings) {
-    const [chain] = await run(g, Q.CHAIN_FUNCTIONS, { callsite: f.callsite.id });
-    const fns = chain ? [chain.fn, ...chain.callers] : [];
+    const [chain] = await query(Q.CHAIN_FUNCTIONS, [g, f.callsite.id]);
+    const fns = chain?.fn ? [chain.fn, ...chain.callers] : [];
     const centrality = Math.max(0, ...fns.map((id: string) => pr.get(id) ?? 0));
     const days = f.change.effective_date ? Math.round((Date.parse(f.change.effective_date) - now) / 86_400_000) : null;
     const urgency = days === null ? 1 : days <= 0 ? 3 : days <= 30 ? 2.5 : days <= 90 ? 2 : 1;
@@ -136,14 +143,33 @@ export async function rankFindings(args: { repo: string; status?: string }) {
   return { findings: ranked, path: top?.path ?? [] };
 }
 
-/** Group open findings into batches with weakly connected components over SAME_FIX edges. */
+/** PageRank (damping 0.85) over call edges: score flows from caller to callee, so shared helpers rank high. */
+function pageRank(nodes: string[], edges: { src: string; dst: string }[]): Map<string, number> {
+  const out = new Map<string, string[]>();
+  for (const e of edges) out.set(e.src, [...(out.get(e.src) ?? []), e.dst]);
+  let score = new Map(nodes.map((n) => [n, 1 / nodes.length]));
+  for (let i = 0; i < 100; i++) {
+    const dangling = nodes.reduce((t, n) => t + (out.has(n) ? 0 : score.get(n)!), 0);
+    const next = new Map(nodes.map((n) => [n, (0.15 + 0.85 * dangling) / nodes.length]));
+    for (const [src, dsts] of out) for (const d of dsts) if (next.has(d)) next.set(d, next.get(d)! + (0.85 * (score.get(src) ?? 0)) / dsts.length);
+    const delta = nodes.reduce((t, n) => t + Math.abs(next.get(n)! - score.get(n)!), 0);
+    score = next;
+    if (delta < 1e-6) break;
+  }
+  return score;
+}
+
+/** Group open findings into batches: connected components over the findings that belong in one fix. */
 export async function migrationBatches(args: { repo: string }) {
-  const g = await graph(args.repo);
-  for (const q of Q.REBUILD_SAME_FIX) await run(g, q);
-  const comps = await run(g, Q.WCC_BATCHES);
+  const g = graphName(args.repo);
   const findings = new Map((await listFindings({ repo: args.repo })).findings.map((f) => [f.id, f]));
-  const batches = comps.map((c) => {
-    const items = (c.findings as string[]).map((id) => findings.get(id)!).filter(Boolean).sort((a, b) => a.id.localeCompare(b.id));
+  const parent = new Map([...findings.values()].filter((f) => f.status !== 'done').map((f) => [f.id, f.id]));
+  const root = (x: string): string => (parent.get(x) === x ? x : root(parent.get(x)!));
+  for (const p of await query(Q.SAME_FIX_PAIRS, [g])) if (parent.has(p.a) && parent.has(p.b)) parent.set(root(p.a), root(p.b));
+  const comps = new Map<string, string[]>();
+  for (const id of parent.keys()) comps.set(root(id), [...(comps.get(root(id)) ?? []), id]);
+  const batches = [...comps.values()].map((ids) => {
+    const items = ids.map((id) => findings.get(id)!).sort((a, b) => a.id.localeCompare(b.id));
     const id = 'batch:' + shortHash(items[0].id);
     return {
       id, size: items.length,
@@ -153,8 +179,8 @@ export async function migrationBatches(args: { repo: string }) {
       files: [...new Set(items.map((f) => `${f.callsite.file}:${f.callsite.line}`))],
       findings: items.map((f) => f.id),
     };
-  }).filter((b) => b.size);
-  await run(g, Q.SET_BATCH, { rows: batches.flatMap((b) => b.findings.map((id) => ({ id, batch: b.id }))) });
+  }).sort((a, b) => a.findings[0].localeCompare(b.findings[0]));
+  await query(Q.SET_BATCH, [g, JSON.stringify(batches.flatMap((b) => b.findings.map((id) => ({ id, batch: b.id }))))]);
   const first = batches[0] ? await explainPath({ repo: args.repo, finding_id: batches[0].findings[0] }) : undefined;
   return { batches, path: first?.path ?? [] };
 }
@@ -169,84 +195,35 @@ function shortHash(...parts: string[]): string {
 // ---------------------------------------------------------------------------
 
 export async function claimFinding(args: { repo: string; finding_id: string; agent: string }) {
-  const g = await graph(args.repo);
-  const ok = await run(g, Q.CLAIM, { id: args.finding_id, agent: args.agent, now: new Date().toISOString() });
+  const g = graphName(args.repo);
+  const ok = await query(Q.CLAIM, [g, args.finding_id, args.agent, new Date().toISOString()]);
   if (ok.length) return { claimed: true, finding_id: args.finding_id, agent: args.agent, path: (await explainPath(args)).path };
-  const [s] = await run(g, Q.FINDING_STATUS, { id: args.finding_id });
+  const [s] = await query(Q.FINDING_STATUS, [g, args.finding_id]);
   return { claimed: false, finding_id: args.finding_id, status: s?.status ?? 'missing', claimed_by: s?.claimed_by ?? null, url: s?.url ?? null, path: [] };
 }
 
 export async function setStatus(repo: string, findingId: string, status: 'open' | 'claimed' | 'done' | 'declined', url?: string) {
-  await run(await graph(repo), Q.SET_STATUS, { id: findingId, status, url: url ?? null, now: new Date().toISOString() });
+  await query(Q.SET_STATUS, [graphName(repo), findingId, status, url ?? null, new Date().toISOString()]);
 }
 
 export const DECISION_KINDS = ['fix', 'defer', 'wontfix', 'accept_risk', 'note'] as const;
 
 export async function recordDecision(args: { repo: string; finding_id: string; kind: string; reason: string; agent: string; client?: string }) {
-  const g = await graph(args.repo);
   const id = `decision:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
-  await run(g, Q.RECORD_DECISION, { id, finding: args.finding_id, kind: args.kind, reason: args.reason, agent: args.agent, client: args.client ?? null, now: new Date().toISOString() });
+  await query(Q.RECORD_DECISION, [graphName(args.repo), id, args.finding_id, args.kind, args.reason, args.agent, args.client ?? null, new Date().toISOString()]);
   if (args.kind === 'wontfix' || args.kind === 'accept_risk') await setStatus(args.repo, args.finding_id, 'declined');
   return { decision_id: id, finding_id: args.finding_id, path: (await explainPath(args)).path };
 }
 
-export async function saveRecipe(args: { repo: string; change_id: string; from: string; to: string; steps: string; agent: string; callsite_id?: string }) {
-  const g = await graph(args.repo);
-  const id = `recipe:${shortHash(args.change_id, args.from, args.to)}`;
-  await run(g, Q.SAVE_RECIPE, { id, change: args.change_id, steps: args.steps, from: args.from, to: args.to, agent: args.agent, callsite: args.callsite_id ?? null, now: new Date().toISOString() });
-  return { recipe_id: id };
-}
-
-/** Copy a repo-local recipe into the shared graph so other repositories hit by the same change can reuse it. */
-export async function publishRecipe(args: { repo: string; recipe_id: string; agent: string }) {
-  const g = await graph(args.repo);
-  const [row] = await run(g, `MATCH (r:Recipe {id: $id})-[:FIXES]->(c:ChangeEvent) RETURN r, c`, { id: args.recipe_id });
-  if (!row) throw new Error(`No recipe ${args.recipe_id}`);
-  const r = row.r.properties, c = row.c.properties;
-  await run(await shared(), Q.PUBLISH_RECIPE, { id: r.id, change: c.id, summary: c.summary, steps: r.steps, from: r.from, to: r.to, agent: args.agent, origin: graphName(args.repo), now: new Date().toISOString() });
-  return { published: true, recipe_id: r.id, change_id: c.id };
-}
-
-async function shared() {
-  return (await connect()).selectGraph(SHARED_GRAPH);
-}
-
-/**
- * Recall memory for a finding, a change, or (with neither) the repo's recent history:
- * decisions and sessions (episodic) plus recipes from this repo and the shared graph (procedural).
- */
-export async function recall(args: { repo: string; finding_id?: string; change_id?: string; session_id?: string }) {
-  const g = await graph(args.repo);
+/** Recall decisions for a finding, a change, or (with neither) the repo's whole history. */
+export async function recall(args: { repo: string; finding_id?: string; change_id?: string }) {
   let findings: string[] = [];
-  let changes: string[] = [];
-  if (args.finding_id) {
-    const f = await getFinding(args.repo, args.finding_id);
-    findings = [f.id];
-    changes = [f.change.id];
-  } else if (args.change_id) {
-    changes = [args.change_id];
-    findings = (await listFindings({ repo: args.repo })).findings.filter((f) => f.change.id === args.change_id).map((f) => f.id);
-  } else {
-    changes = (await listFindings({ repo: args.repo })).findings.map((f) => f.change.id);
-  }
-  const memory = await run(g, Q.RECALL, { findings });
-  const recipe = (r: any, scope: string) => ({ id: r.r.properties.id, change: r.change, from: r.r.properties.from, to: r.r.properties.to, steps: r.r.properties.steps, by: r.r.properties.created_by, origin: r.r.properties.origin ?? null, scope });
-  const local = (await run(g, Q.RECIPES_FOR, { changes })).map((r) => recipe(r, 'repo'));
-  const fromShared = (await run(await shared(), Q.RECIPES_FOR, { changes }).catch(() => [])).map((r) => recipe(r, 'shared')).filter((r) => !local.some((l) => l.id === r.id));
-  const sessions = findings.length || args.finding_id ? [] : (await run(g, Q.RECENT_SESSIONS, { exclude: args.session_id ?? '' })).map((r) => ({ ...r.s.properties, findings: r.findings }));
+  if (args.finding_id) findings = [(await getFinding(args.repo, args.finding_id)).id];
+  else if (args.change_id) findings = (await listFindings({ repo: args.repo })).findings.filter((f) => f.change.id === args.change_id).map((f) => f.id);
   return {
-    decisions: memory.flatMap((m) => m.decisions.map((d: GNode) => ({ finding: m.finding, ...d.properties }))).sort((a: any, b: any) => b.at.localeCompare(a.at)),
-    sessions: [...memory.flatMap((m) => m.sessions.map((s: GNode) => ({ finding: m.finding, ...s.properties }))), ...sessions]
-      .filter((s, i, all) => all.findIndex((x) => x.id === s.id) === i),
-    recipes: [...local, ...fromShared],
+    decisions: await query(Q.RECALL, [graphName(args.repo), findings]),
     path: args.finding_id ? (await explainPath({ repo: args.repo, finding_id: args.finding_id })).path : [],
   };
-}
-
-export async function logSession(args: { repo: string; session_id: string; agent: string; client: string; findings?: string[]; summary?: string }) {
-  const g = await graph(args.repo);
-  await run(g, Q.UPSERT_SESSION, { id: args.session_id, agent: args.agent, client: args.client, summary: args.summary ?? null, now: new Date().toISOString() });
-  if (args.findings?.length) await run(g, Q.SESSION_DISCUSSED, { session: args.session_id, findings: args.findings });
 }
 
 /** Params (with doc text and deprecation) of a finding's operation in the latest SDK: context for proposing a fix. */
