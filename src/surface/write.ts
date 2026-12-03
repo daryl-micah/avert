@@ -1,11 +1,11 @@
-import { query } from '../db.js';
+import { query as defaultQuery, type QueryFn } from '../db.js';
 import * as Q from '../queries.js';
 import { ids, provider as providerInfo, snake } from './providers.js';
 
 export interface OpRef { provider: string; resource: string[]; method: string; params: string[] }
 
 /** MERGE the Provider -> Resource* -> Operation -> Param path for each operation. Shared by indexer and SDK differ. */
-export async function writeSurface(g: string, ops: OpRef[]): Promise<void> {
+export async function writeSurface(g: string, ops: OpRef[], query: QueryFn = defaultQuery): Promise<void> {
   const provs = new Map<string, { id: string; name: string }>();
   const levels: Map<string, { id: string; name: string; parent: string; provider: string }>[] = [];
   const operations = new Map<string, { id: string; name: string; parent: string; provider: string }>();
