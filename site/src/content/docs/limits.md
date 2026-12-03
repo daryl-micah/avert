@@ -24,7 +24,7 @@ Avert is built to be right about what it reports. These are the cases it does no
 - **Model lifecycle:** hand-curated YAML from each provider's public deprecation page, dated and linked to its source. It is only as
   current as its `retrieved` date.
 - **Renames:** a removed parameter is only called `renamed` when exactly one candidate replaces it. Otherwise it is `removed`
-  and the replacement is left to a recipe or the agent.
+  and the replacement is left to the agent.
 
 ## Not in this release
 

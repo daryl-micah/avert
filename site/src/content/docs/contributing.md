@@ -1,15 +1,15 @@
 ---
 title: Contributing
-description: Add a provider, a model lifecycle file, an extractor rule or a recipe.
+description: Add a provider, a model lifecycle file or an extractor rule.
 ---
 
 ```bash
 git clone https://github.com/daryl-micah/avert && cd avert
-pnpm install && docker compose up -d
+pnpm install
 pnpm test && pnpm typecheck
 ```
 
-Tests use fixtures and do not need FalkorDB for the extractor and differ suites.
+Tests use fixtures and an in-memory PGlite database; nothing external is needed.
 
 ## Add a provider
 
@@ -55,14 +55,9 @@ The indexers are [`src/indexer/py.ts`](https://github.com/daryl-micah/avert/blob
 [`ts.ts`](https://github.com/daryl-micah/avert/blob/main/src/indexer/ts.ts), on tree-sitter. Add a case to
 `test/extract.test.ts` that shows the call site, route or fallback you expect, then make it pass.
 
-## Add a recipe
-
-Recipes come from real fixes: call `save_recipe` (and `publish_recipe`) from an agent session, or let the migrator do it. A recipe is a
-`from → to` param name or literal value, so it is only offered where the same change applies.
-
 ## Conventions
 
-- Every Cypher query lives in `src/queries.ts` with a doc comment naming who uses it. `pnpm docs:gen` rebuilds the reference pages
+- Every SQL query lives in `src/queries.ts` with a doc comment naming who uses it. `pnpm docs:gen` rebuilds the reference pages
   from it and from the tool registry, so edit the source, not the generated pages.
 - New tools go in `src/registry.ts`: one definition serves both the MCP server and the agents.
 - Every tool result should return its `path`.

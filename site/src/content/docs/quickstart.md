@@ -3,18 +3,18 @@ title: Quickstart
 description: Index a repository, find what a provider change breaks, and connect an agent.
 ---
 
-You need Node 22+, pnpm and Docker. This page works from a clone, because the demo service lives in the repository. To use Avert on
+You need Node 22+ and pnpm. There is no database to install. This page works from a clone, because the demo service lives in the repository. To use Avert on
 your own code without cloning, see [Connect an agent](/connect/): it runs as `npx -y avert-mcp mcp`.
 
-## 1. Install and start FalkorDB
+## 1. Install
 
 ```bash
 git clone https://github.com/daryl-micah/avert && cd avert
 pnpm install
-docker compose up -d        # FalkorDB on localhost:6380
 ```
 
-Avert reads `FALKORDB_URL` (default `falkor://localhost:6380`). Use `falkors://user:password@host:port` (TLS) for a hosted instance, or `falkor://` if it has no TLS; Avert warns when a password would travel unencrypted.
+Avert stores everything in an embedded Postgres ([PGlite](https://pglite.dev)) under `~/.avert/db`, created on first use. To use a
+server instead, set `DATABASE_URL` to a Postgres connection string (Neon, for example, with `?sslmode=require`).
 
 ## 2. Index the demo service
 
@@ -24,7 +24,7 @@ pnpm avert index examples/acme
 ```
 
 `examples/acme` is a synthetic service: a TypeScript checkout API and a Python support API. You can also pass any GitHub URL.
-Each repository gets its own graph, named `avert:<owner>__<repo>` (or `avert:<dirname>` for a local path).
+Each repository is stored under its own name, `avert:<owner>__<repo>` (or `avert:<dirname>` for a local path).
 
 ## 3. Pull in provider changes
 
@@ -71,7 +71,8 @@ otherwise. Continue with [Connect Claude Code or Cursor](/connect/) and [Agents 
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `FALKORDB_URL` | `falkor://localhost:6380` | FalkorDB connection |
+| `DATABASE_URL` | none (embedded PGlite) | Postgres connection string |
+| `AVERT_DATA_DIR` | `~/.avert/db` | Where PGlite keeps its files (one process at a time); `memory://` for a throwaway database |
 | `GROQ_API_KEY` | none | Agents use Groq's OpenAI-compatible API |
 | `AVERT_MODEL` | `openai/gpt-oss-120b` | Model for the agents |
 | `AVERT_LLM_BASE_URL` | Groq | Any OpenAI-compatible endpoint |
@@ -80,5 +81,6 @@ otherwise. Continue with [Connect Claude Code or Cursor](/connect/) and [Agents 
 | `AVERT_REPO` | working directory | Default `repo` for MCP tools |
 | `AVERT_CACHE` | `~/.cache/avert` | Cloned repos and extracted SDK surfaces |
 | `PORT` | `8787` | `avert web` port |
-| `HOST` | `127.0.0.1` | `avert web` bind address; the Docker image sets `0.0.0.0` |
+| `HOST` | `127.0.0.1` | `avert web` bind address; the container image sets `0.0.0.0` |
+| `AVERT_READ_ONLY` | unset | Run every query in a read-only transaction (the hosted demo sets it) |
 | `AVERT_PUBLIC_GRAPHS` | every graph, or none when `NODE_ENV=production` | Comma-separated graphs `avert web` and `mcp --read-only` may serve |

@@ -7,7 +7,7 @@ Generated from [`src/registry.ts`](https://github.com/daryl-micah/avert/blob/mai
 The MCP server and the built-in agents use this same list. Every tool takes an optional `repo` (a local path or GitHub URL; defaults
 to `AVERT_REPO` or the working directory). Results carry a `path`: the ordered steps from the change to the route, with file and line.
 
-Tools marked **write** change the graph or call GitHub, so the hosted read-only endpoint does not expose them.
+Tools marked **write** change the database or call GitHub, so the hosted read-only endpoint does not expose them.
 
 | Tool | Access | What it does |
 |---|---|---|
@@ -21,12 +21,10 @@ Tools marked **write** change the graph or call GitHub, so the hosted read-only 
 | `migration_batches` | write | Group findings into migration batches: connected components (WCC) of findings sharing an owner and a change or function. One batch = one issue. |
 | `claim_finding` | write | Atomically claim an open finding so no other agent works on it. Fails if already claimed, naming the holder. |
 | `record_decision` | write | Remember a decision about a finding (fix, defer, wontfix, accept_risk, note) so later sessions and other agents see it. |
-| `recall` | read | Recall memory: decisions and sessions (episodic) and migration recipes (procedural, from this repo and the shared graph). With no ids, returns recent history. Call this first. |
+| `recall` | read | Recall earlier decisions about a finding or change. With no ids, returns every decision in the repo. Call this first. |
 | `sdk_params` | write | Params of a finding's operation in the provider's latest SDK, with doc text and deprecation flags. Use it to choose a replacement when a change names none. |
-| `save_recipe` | write | Save how a change was fixed (from -> to: a param name or literal value, with steps) so the next matching migration reuses it. |
-| `publish_recipe` | write | Publish a repo recipe to the shared graph so other repositories hit by the same change are offered it. |
 | `open_issue` | write | Open one GitHub issue for a migration batch, with every path as evidence. |
-| `open_pr` | write | Open a GitHub pull request fixing one finding, when the change names a replacement or a recipe covers it. Never merges. |
+| `open_pr` | write | Open a GitHub pull request fixing one finding, when the change names a replacement. Never merges. |
 
 ## Arguments
 
@@ -95,7 +93,7 @@ Remember a decision about a finding (fix, defer, wontfix, accept_risk, note) so 
 
 ### `recall`
 
-Recall memory: decisions and sessions (episodic) and migration recipes (procedural, from this repo and the shared graph). With no ids, returns recent history. Call this first.
+Recall earlier decisions about a finding or change. With no ids, returns every decision in the repo. Call this first.
 
 - `finding_id`: string
 - `change_id`: string
@@ -106,22 +104,6 @@ Params of a finding's operation in the provider's latest SDK, with doc text and 
 
 - `finding_id` (required): string
 
-### `save_recipe`
-
-Save how a change was fixed (from -> to: a param name or literal value, with steps) so the next matching migration reuses it.
-
-- `change_id` (required): string
-- `from` (required): string
-- `to` (required): string
-- `steps` (required): string
-- `callsite_id`: string
-
-### `publish_recipe`
-
-Publish a repo recipe to the shared graph so other repositories hit by the same change are offered it.
-
-- `recipe_id` (required): string
-
 ### `open_issue`
 
 Open one GitHub issue for a migration batch, with every path as evidence.
@@ -130,6 +112,6 @@ Open one GitHub issue for a migration batch, with every path as evidence.
 
 ### `open_pr`
 
-Open a GitHub pull request fixing one finding, when the change names a replacement or a recipe covers it. Never merges.
+Open a GitHub pull request fixing one finding, when the change names a replacement. Never merges.
 
 - `finding_id` (required): string
