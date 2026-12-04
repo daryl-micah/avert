@@ -3,8 +3,8 @@ title: Connect Claude Code or Cursor
 description: Add Avert's MCP server to the coding agent you already use.
 ---
 
-Avert's MCP server exposes the [named domain tools](/reference/mcp-tools/). Each client connection is stored as a `Session` in the
-graph and linked to the findings it touched, so a second client can `recall` what the first one decided.
+Avert's MCP server exposes the [named domain tools](/reference/mcp-tools/). Decisions are stored in the database, so a second
+client can `recall` what the first one decided.
 
 ## The hosted demo (read-only, nothing to install)
 
@@ -19,11 +19,10 @@ to 60 requests a minute across `/mcp` and `/api`; beyond that the server answers
 
 ## Your own repositories (local, full tools)
 
-Avert is on npm as [`avert-mcp`](https://www.npmjs.com/package/avert-mcp). Start FalkorDB, then register the server:
+Avert is on npm as [`avert-mcp`](https://www.npmjs.com/package/avert-mcp). Register the server; it keeps its data in an embedded Postgres, so there is nothing to start first:
 
 ```bash
-docker run -d -p 127.0.0.1:6380:6379 falkordb/falkordb:v4.22.1
-claude mcp add avert -e FALKORDB_URL=falkor://localhost:6380 -- npx -y avert-mcp mcp
+claude mcp add avert -- npx -y avert-mcp mcp
 ```
 
 Add `--read-only` after `mcp` to hide the write tools.
@@ -38,7 +37,7 @@ Add `--read-only` after `mcp` to hide the write tools.
     "avert": {
       "command": "npx",
       "args": ["-y", "avert-mcp", "mcp"],
-      "env": { "FALKORDB_URL": "falkor://localhost:6380", "AVERT_REPO": "/abs/path/to/your/repo" }
+      "env": { "AVERT_REPO": "/abs/path/to/your/repo" }
     }
   }
 }

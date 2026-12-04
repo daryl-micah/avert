@@ -28,7 +28,7 @@ provider's change to the lines, routes and teams it reaches, or remember what wa
 
 ## What Avert does
 
-Avert indexes your repository into a [FalkorDB](https://www.falkordb.com) graph, tracks provider changes from machine-readable
+Avert indexes your repository into Postgres, tracks provider changes from machine-readable
 sources, and joins the two. It is a neutral tool: any provider with a published SDK is covered by the same machinery.
 
 Here is a real finding from the demo service. A rolling alias, `claude-3-5-sonnet-latest`, resolves to a model that was retired on
@@ -56,20 +56,19 @@ Team        @acme/support-ai
 
 [See this path drawn in the live demo.](https://avert-web.bravetree-b234f308.uaenorth.azurecontainerapps.io/?repo=avert:acme)
 
-## Powered by FalkorDB
+## Runs on Postgres
 
-Avert's core question, *which routes and teams does this change break?*, is a path through links of unknown depth. That is the
-shape of problem a graph database answers directly, and [FalkorDB](https://www.falkordb.com) is where Avert keeps and queries its data.
+Avert's core question, *which routes and teams does this change break?*, is a path through links of unknown depth. Two recursive
+queries answer it, and everything runs on plain Postgres: an embedded copy on your machine, so only Node is required, and Neon for
+the hosted demo.
 
 - **One query, the whole path.** A change goes down the API surface to your call sites, and up the call chain to routes and owners.
-  The database returns the nodes and edges it matched, so every finding comes with the evidence path you saw above.
-- **Algorithms next to the data.** PageRank ranks findings by how central their code is, and connected components group related
-  findings into a single issue, both run inside FalkorDB.
-- **Coordination without a lock service.** FalkorDB applies writes to a graph one at a time, so claiming a finding is a single
-  conditional write and two agents can never take the same one.
-- **Memory in the same graph.** Decisions and fix recipes sit next to the findings they are about, so later sessions recall them.
+  The rows carry the nodes they walked, so every finding comes with the evidence path you saw above.
+- **Coordination without a lock service.** Claiming a finding is a single conditional `UPDATE`, so two agents can never take the
+  same one.
+- **Memory next to the findings.** Decisions sit beside the findings they are about, so later sessions recall them.
 
-[How Avert uses FalkorDB, with the queries.](/falkordb/)
+[How Avert stores its data, with the queries.](/storage/)
 
 ## How it works
 
@@ -81,7 +80,7 @@ shape of problem a graph database answers directly, and [FalkorDB](https://www.f
 2. **Detect.** Avert diffs the SDK your manifest declares against the latest release, and reads published model lifecycle data.
    Changes become events attached to the API surface, and only the ones your code actually calls become findings.
 
-3. **Trace and act.** One graph query walks from the change down the API surface to your call sites, then up the call chain to
+3. **Trace and act.** One query walks from the change down the API surface to your call sites, then up the call chain to
    routes and owners. Agents rank the findings, group them into batches, and open an issue or pull request with the path as evidence.
 
 </Steps>
@@ -90,27 +89,26 @@ shape of problem a graph database answers directly, and [FalkorDB](https://www.f
 
 <CardGrid>
   <Card title="Named domain tools" icon="puzzle">
-    16 MCP tools such as `blast_radius`, `rank_findings` and `claim_finding`, not a raw Cypher box. See the [tool reference](/reference/mcp-tools/).
+    14 MCP tools such as `blast_radius`, `rank_findings` and `claim_finding`, not a raw SQL box. See the [tool reference](/reference/mcp-tools/).
   </Card>
   <Card title="Shared memory" icon="seti:json">
-    Decisions, sessions and fix recipes live in the graph. A second client, or a second repository, recalls them without being told.
+    Decisions live in the database. A second client recalls them without being told.
   </Card>
   <Card title="Safe coordination" icon="approve-check">
     Agents claim findings atomically, so parallel migrators never collide. Pull requests are never merged automatically.
   </Card>
   <Card title="Read the queries" icon="open-book">
-    Every Cypher query and algorithm call is in one file and documented. See the [query reference](/reference/queries/).
+    Every SQL query is in one file and documented. See the [query reference](/reference/queries/).
   </Card>
 </CardGrid>
 
 ## Use it from your coding agent
 
-Avert is an MCP server. Install it from npm as [`avert-mcp`](https://www.npmjs.com/package/avert-mcp) and your agent gets sixteen
-named tools to find, trace, rank and fix API changes, with FalkorDB running locally:
+Avert is an MCP server. Install it from npm as [`avert-mcp`](https://www.npmjs.com/package/avert-mcp) and your agent gets fourteen
+named tools to find, trace, rank and fix API changes, with nothing else to install:
 
 ```bash
-docker run -d -p 127.0.0.1:6380:6379 falkordb/falkordb:v4.22.1
-claude mcp add avert -e FALKORDB_URL=falkor://localhost:6380 -- npx -y avert-mcp mcp
+claude mcp add avert -- npx -y avert-mcp mcp
 ```
 
 Then ask your agent to index a repository and tell you what the latest provider changes break. Or try the read-only hosted server

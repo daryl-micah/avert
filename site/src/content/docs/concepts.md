@@ -3,44 +3,42 @@ title: Concepts
 description: The graph model, the join, and why every result carries a path.
 ---
 
-## Four layers in one graph
+## Four layers in one database
 
-Each repository has its own FalkorDB graph, `avert:<owner>__<repo>`. A separate graph, `avert:shared`, holds published recipes.
+Every table carries a `repo` column, `avert:<owner>__<repo>`, so one database holds many repositories and a query never crosses them.
 
-**Code structure** comes from the indexer: `Repo`, `File`, `Function`, `Route`, `Team` and `CallSite`, joined by `CONTAINS`,
-`DEFINES`, `CALLS`, `HANDLED_BY`, `HAS_CALL_SITE` and `OWNS`.
+**Code structure** comes from the indexer: `repos`, `files`, `fns`, `routes`, `owners` and `call_sites`, joined by `calls`
+(function to function), `routes.handler` and `call_sites.fn`.
 
-**API surface** is a hierarchy, `Provider → Resource → Operation → Param → Value`, joined by a single edge type, `HAS`. A call site
-`INVOKES` an operation, `USES` params and `PASSES` literal values (with a `role` of primary or fallback and an `order`). Because the
-surface is a hierarchy, a change attached at any level reaches every call site beneath it.
+**API surface** is a hierarchy in one `surface` table, `provider → resource → operation → param → value`, each row pointing at its
+`parent`. A call site `INVOKES` an operation, `USES` params and `PASSES` literal values (with a `role` of primary or fallback and an
+`ord`); those links are `call_refs`. Because the surface is a hierarchy, a change attached at any level reaches every call site beneath it.
 
-**Changes** are `ChangeEvent` nodes (kind `removed`, `renamed`, `deprecated`, `retired` or `added`) that `AFFECTS` a surface node,
-with `REPLACEMENT` edges to what replaces it and `INTRODUCES` edges from the `SdkRelease` that caused it.
+**Changes** are `changes` rows (kind `removed`, `renamed`, `deprecated`, `retired` or `added`) that `AFFECTS` a surface node, with
+`REPLACEMENT` links to what replaces it (`change_targets`) and a `releases` row for the SDK release that caused it.
 
-**Memory** is `Finding`, `Decision`, `Recipe` and `Session`, joined by `AT`, `CAUSED_BY`, `ON`, `FIXES`, `WORKED_AT`, `DISCUSSED`
-and `SAME_FIX`.
+**Memory** is `findings` and `decisions`: a finding is one change at one call site, and a decision is something an agent or person
+said about it.
 
 ## The join
 
 A finding is one change at one call site. Two queries produce it (see the [query reference](/reference/queries/)):
 
-1. **Down:** from the `ChangeEvent`, along `AFFECTS`, down `HAS*0..4` to every leaf, then to the `CallSite` that invokes, uses or
-   passes it. A hop over `RESOLVES_TO*0..1` lets a change to a pinned model reach calls that pass a rolling alias.
-2. **Up:** from the call site, along `HAS_CALL_SITE` and `CALLS*0..8` back to the `Function` a `Route` is `HANDLED_BY`, and to the
-   `Team` that `OWNS` the file.
+1. **Down:** from the change, along `AFFECTS`, down the `parent` links (at most four levels) to every leaf, then to the call site
+   that invokes, uses or passes it. One hop over `aliases` lets a change to a pinned model reach calls that pass a rolling alias.
+2. **Up:** from the call site's function, up `calls` (at most eight levels) to the function a route is `handler` of, and to the
+   teams that own the file.
 
-Without the graph this is two joins across a surface hierarchy and a call graph of unknown depth. With it, it is two traversals.
+Both are recursive CTEs. The rows they return carry the walked nodes, which is where the evidence path comes from.
 
 ## Every result returns its path
 
 Each tool result carries `path`: an ordered list of steps `{kind, id, label, file?, line?, edge}`. The CLI prints it, the web view
 draws it, and issue and pull request bodies embed it, so a finding is never an unexplained claim.
 
-## What the graph does that a table would not
+## Ranking and batching
 
-- **Reach:** `rank_findings` scores severity × urgency × reach, where reach counts routes and adds the PageRank
-  (`algo.pageRank`) of the most central function on the chain.
-- **Batches:** `migration_batches` runs `algo.WCC` over `SAME_FIX` edges between findings that share an owner and a change or a
-  function. One batch becomes one issue.
-- **Cross-repo memory:** change ids are identical across graphs, so a recipe published to `avert:shared` is found by any repository
-  hit by the same change. FalkorDB cannot query across graphs, so Avert merges the surface and change nodes a repo needs into its own graph.
+- **Reach:** `rank_findings` scores severity × urgency × reach, where reach counts routes and adds the PageRank of the most central
+  function on the chain. PageRank is computed in the application over the `calls` edges.
+- **Batches:** `migration_batches` takes connected components over findings that share an owner and a change or a function. One
+  batch becomes one issue.

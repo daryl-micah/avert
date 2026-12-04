@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import { graph, run } from './db.js';
+import { graphName, query } from './db.js';
 import * as Q from './queries.js';
 import { latest, versions, type Ecosystem } from './surface/fetch.js';
 import { DATA_DIR, ids, isPinned, provider as providerInfo, providers } from './surface/providers.js';
@@ -12,14 +12,14 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 /** Write change events (and the surface nodes they point at) into a repo graph. */
 export async function ingestChanges(repo: string, changes: Change[]): Promise<void> {
-  const g = await graph(repo);
+  const g = graphName(repo);
   const refs = changes.flatMap((c) => [c.target, ...(c.replacement ? [c.replacement] : [])].map((t) => ({ provider: c.provider, resource: t.resource, method: t.method, params: t.param ? [t.param] : [] })));
   await writeSurface(g, refs);
   const now = new Date().toISOString();
   for (const c of changes) {
-    await run(g, Q.UPSERT_CHANGE, { id: c.id, kind: c.kind, severity: c.severity, summary: c.summary, provider: c.provider, source: c.source, source_url: c.source_url, effective_date: c.effective_date, target: targetId(c.provider, c.target), now });
-    if (c.release) await run(g, Q.UPSERT_RELEASE, { change: c.id, id: `${c.release.ecosystem}:${c.release.package}@${c.release.version}`, ...c.release });
-    if (c.replacement) await run(g, Q.UPSERT_REPLACEMENT, { change: c.id, target: targetId(c.provider, c.replacement) });
+    await query(Q.UPSERT_CHANGE, [g, c.id, c.kind, c.severity, c.summary, c.provider, c.source, c.source_url, c.effective_date ?? null, now, targetId(c.provider, c.target)]);
+    if (c.release) await query(Q.UPSERT_RELEASE, [g, `${c.release.ecosystem}:${c.release.package}@${c.release.version}`, c.release.package, c.release.ecosystem, c.release.version, c.release.from, c.id]);
+    if (c.replacement) await query(Q.UPSERT_REPLACEMENT, [g, c.id, targetId(c.provider, c.replacement)]);
   }
 }
 
@@ -36,8 +36,7 @@ async function minVersion(eco: Ecosystem, pkg: string, spec: string | null): Pro
  * against `to` (default: latest) and keep the changes that touch operations the repo invokes.
  */
 export async function syncSdk(repo: string, opts: { to?: Record<string, string> } = {}): Promise<Change[]> {
-  const g = await graph(repo);
-  const used = await run(g, Q.USED_OPERATIONS);
+  const used = await query(Q.USED_OPERATIONS, [graphName(repo)]);
   const usedOps = new Set(used.map((u) => u.id));
   const groups = new Map<string, { provider: string; eco: Ecosystem; spec: string | null }>();
   for (const u of used) {
@@ -85,16 +84,16 @@ export function lifecycleData(): LifecycleFile[] {
  * before it, `deprecated` with the date as effective_date.
  */
 export async function syncLifecycle(repo: string): Promise<Change[]> {
-  const g = await graph(repo);
+  const g = graphName(repo);
   const out: Change[] = [];
   for (const lf of lifecycleData()) {
     if (!providers().some((p) => p.id === lf.provider)) continue;
-    const values = await run(g, Q.MODEL_VALUES, { provider: lf.provider, param: lf.param });
+    const values = await query(Q.MODEL_VALUES, [g, lf.provider, lf.param]);
     // aliases: link the unpinned value to the dated model it resolves to
     for (const v of values) {
       const a = lf.aliases?.find((x) => x.alias === v.value);
       if (a) {
-        await run(g, Q.UPSERT_ALIAS, { alias: v.id, param: v.param, target: ids.value(v.param, a.resolves_to), value: a.resolves_to, source_url: a.source_url });
+        await query(Q.UPSERT_ALIAS, [g, v.id, v.param, ids.value(v.param, a.resolves_to), a.resolves_to, a.source_url]);
         values.push({ id: ids.value(v.param, a.resolves_to), value: a.resolves_to, param: v.param });
       }
     }
@@ -111,9 +110,9 @@ export async function syncLifecycle(repo: string): Promise<Change[]> {
         source: `lifecycle:${lf.provider} (retrieved ${lf.retrieved})`, source_url: lf.source_url, effective_date: String(m.retires),
         target, ...(m.replacement ? { replacement: { ...target, value: m.replacement } } : {}),
       };
-      if (m.replacement) await run(g, Q.UPSERT_VALUE, { param: v.param, id: ids.value(v.param, m.replacement), value: m.replacement, pinned: isPinned(m.replacement) });
-      await run(g, Q.UPSERT_CHANGE, { id, kind, severity: c.severity, summary: c.summary, provider: lf.provider, source: c.source, source_url: c.source_url, effective_date: c.effective_date, target: v.id, now: new Date().toISOString() });
-      if (m.replacement) await run(g, Q.UPSERT_REPLACEMENT, { change: id, target: ids.value(v.param, m.replacement) });
+      if (m.replacement) await query(Q.UPSERT_VALUE, [g, v.param, ids.value(v.param, m.replacement), m.replacement, isPinned(m.replacement)]);
+      await query(Q.UPSERT_CHANGE, [g, id, kind, c.severity, c.summary, lf.provider, c.source, c.source_url, c.effective_date, new Date().toISOString(), v.id]);
+      if (m.replacement) await query(Q.UPSERT_REPLACEMENT, [g, id, ids.value(v.param, m.replacement)]);
       out.push(c);
     }
   }
@@ -122,14 +121,14 @@ export async function syncLifecycle(repo: string): Promise<Change[]> {
 
 /** One finding per (change, reached call site). `added` changes are notices only and never become findings. */
 export async function createFindings(repo: string): Promise<number> {
-  const g = await graph(repo);
-  const changes = await run(g, `MATCH (c:ChangeEvent) WHERE c.kind <> 'added' RETURN c.id AS id, c.summary AS summary`);
+  const g = graphName(repo);
+  const changes = await query(Q.ACTIONABLE_CHANGES, [g]);
   const rows: any[] = [];
   for (const c of changes) {
     for (const i of await impactOf(repo, c.id)) {
       rows.push({ id: `${c.id}|${i.callsite.id}`, change: c.id, callsite: i.callsite.id, routes: i.routes, owners: i.owners, summary: c.summary });
     }
   }
-  if (rows.length) await run(g, Q.UPSERT_FINDINGS, { rows, now: new Date().toISOString() });
+  if (rows.length) await query(Q.UPSERT_FINDINGS, [g, JSON.stringify(rows), new Date().toISOString()]);
   return rows.length;
 }

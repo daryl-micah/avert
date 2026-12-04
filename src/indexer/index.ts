@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, posix, relative, resolve, sep } from 'node:path';
-import { ensureSchema, graph, graphName, run } from '../db.js';
+import { graphName, query, transaction } from '../db.js';
 import * as Q from '../queries.js';
 import { ids, isPinned, provider as providerInfo } from '../surface/providers.js';
 import { writeSurface } from '../surface/write.js';
@@ -222,19 +222,21 @@ export async function indexRepo(repo: string): Promise<IndexResult> {
   }
 
   // --- write
-  const g = await graph(repo);
+  const g = gname;
   // Two repos can map to one graph name (same directory name, say); never mix them or let re-indexing one delete the other.
-  const [prev] = await run(g, `MATCH (r:Repo) RETURN r.url AS url LIMIT 1`);
+  const [prev] = await query(Q.REPO_URL, [g]);
   if (prev && prev.url !== url) throw new Error(`${gname} already holds ${prev.url}; ${url} would overwrite it. Index it from a differently named directory.`);
-  await ensureSchema(g);
-  await run(g, Q.UPSERT_REPO, { id: gname, url, run: run_ });
-  await writeSurface(g, rows.sites.map((s) => ({ provider: s._site.provider, resource: s._site.resource, method: s._site.method, params: s._site.args.map((a: any) => a.name) })));
-  const batches: [string, any[]][] = [
-    [Q.UPSERT_FILES, rows.files], [Q.UPSERT_FUNCTIONS, rows.fns], [Q.UPSERT_CALLS, rows.calls], [Q.UPSERT_ROUTES, rows.routes],
-    [Q.UPSERT_OWNERS, rows.owners], [Q.UPSERT_CALL_SITES, rows.sites.map(({ _site, ...r }) => r)], [Q.UPSERT_USES, rows.uses], [Q.UPSERT_PASSES, rows.passes],
-  ];
-  for (const [q, data] of batches) for (let i = 0; i < data.length; i += 500) await run(g, q, { rows: data.slice(i, i + 500), repo: gname, run: run_ });
-  for (const q of Q.DELETE_STALE) await run(g, q, { run: run_ });
+  // One transaction, locked per repo on Postgres: two index runs of one repo take turns instead of deleting each other's rows.
+  await transaction(g, async (q) => {
+    await q(Q.UPSERT_REPO, [g, url, run_]);
+    await writeSurface(g, rows.sites.map((s) => ({ provider: s._site.provider, resource: s._site.resource, method: s._site.method, params: s._site.args.map((a: any) => a.name) })), q);
+    const batches: [string, any[]][] = [
+      [Q.UPSERT_FILES, rows.files], [Q.UPSERT_FUNCTIONS, rows.fns], [Q.UPSERT_CALLS, rows.calls], [Q.UPSERT_ROUTES, rows.routes],
+      [Q.UPSERT_OWNERS, rows.owners], [Q.UPSERT_CALL_SITES, rows.sites.map(({ _site, ...r }) => r)], [Q.UPSERT_USES, rows.uses], [Q.UPSERT_PASSES, rows.passes],
+    ];
+    for (const [stmt, data] of batches) for (let i = 0; i < data.length; i += 500) await q(stmt, [g, JSON.stringify(data.slice(i, i + 500)), run_]);
+    for (const del of Q.DELETE_STALE) await q(del, [g, run_]);
+  });
 
   return { graph: gname, files: facts.size, functions: rows.fns.length, routes: rows.routes.length, callSites: rows.sites.length, ms: Date.now() - t0 };
 }

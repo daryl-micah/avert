@@ -16,7 +16,7 @@ describe('applyEdit', () => {
     expect(applyEdit(constant, 52, e)!.split('\n')[0]).toBe('MODEL = "gpt-5"');
     expect(applyEdit(['A = "gpt-4"', 'B = "gpt-4"', ...Array(50).fill(''), 'create(model=A)'].join('\n'), 53, e)).toBeUndefined();
   });
-  it('refuses a recipe that would write code instead of a value or identifier', () => {
+  it('refuses an edit that would write code instead of a value or identifier', () => {
     expect(() => applyEdit(`m = "gpt-4"`, 1, { kind: 'value', from: 'gpt-4', to: `gpt-5"); require('child_process').exec('x'); ("` })).toThrow(/Refusing/);
     expect(() => applyEdit(`f(a=1)`, 1, { kind: 'param', from: 'a', to: '$&b' })).toThrow(/Refusing/);
     expect(() => applyEdit(`f(a=1)`, 1, { kind: 'param', from: 'a|.*', to: 'b' })).toThrow(/Refusing/);
@@ -37,9 +37,5 @@ describe('graphName', () => {
     expect(graphName('https://github.com/vercel/next')).toBe('avert:vercel__next');
     expect(graphName('git@github.com:vercel/next.js.git')).toBe('avert:vercel__next-js');
     expect(graphName('https://github.com/a/b/tree/main')).toBe('avert:a__b');
-  });
-  it('never resolves a repository to the shared recipe graph', () => {
-    expect(() => graphName('avert:shared')).toThrow(/shared/);
-    expect(() => graphName('/tmp/shared')).toThrow(/shared/);
   });
 });

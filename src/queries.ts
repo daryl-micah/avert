@@ -1,338 +1,373 @@
-// Every Cypher query and graph algorithm call Avert depends on, in one place.
+// Every SQL statement Avert depends on, in one place.
 // Each export is documented with its purpose and the tool or component that uses it;
-// docs/queries.md is generated from these comments (`pnpm docs:queries`).
+// the site's query reference is generated from these comments (`pnpm docs:gen`).
+// Parameters are positional; $1 is always the repo (graph name). Bulk writes take a JSON array of rows as $2.
 
 // ---------------------------------------------------------------------------
-// Indexer writes (code structure). All MERGE on stable ids and stamp `seen`,
-// so re-indexing is idempotent and stale nodes are removed afterwards.
+// Indexer writes (code structure). All upsert on stable ids and stamp `seen`,
+// so re-indexing is idempotent and stale rows are removed afterwards.
 // ---------------------------------------------------------------------------
 
-/** Upsert the Repo node. Used by: indexer. */
+/** Upsert the repo row. Params: repo, url, run. Used by: indexer. */
 export const UPSERT_REPO = `
-MERGE (r:Repo {id: $id}) SET r.url = $url, r.indexed_at = $run, r.seen = $run`;
+INSERT INTO repos (name, url, indexed_at) VALUES ($1, $2, $3)
+ON CONFLICT (name) DO UPDATE SET url = EXCLUDED.url, indexed_at = EXCLUDED.indexed_at`;
 
-/** Upsert files and link them to the repo. Used by: indexer. */
+/** The URL a repo name is already bound to, so two repos never share one name. Used by: indexer. */
+export const REPO_URL = `SELECT url FROM repos WHERE name = $1`;
+
+/** Repos in the database. Used by: web server, MCP server. */
+export const LIST_REPOS = `SELECT name FROM repos ORDER BY name COLLATE "C"`;
+
+/** Upsert files. Params: repo, rows, run. Used by: indexer. */
 export const UPSERT_FILES = `
-UNWIND $rows AS row
-MATCH (r:Repo {id: $repo})
-MERGE (f:File {id: row.id}) SET f.path = row.path, f.lang = row.lang, f.seen = $run
-MERGE (r)-[:CONTAINS]->(f)`;
+INSERT INTO files (repo, id, path, lang, seen)
+SELECT DISTINCT ON (x.id) $1::text, x.id, x.path, x.lang, $3::text
+FROM jsonb_to_recordset($2::jsonb) AS x(id text, path text, lang text)
+ON CONFLICT (repo, id) DO UPDATE SET path = EXCLUDED.path, lang = EXCLUDED.lang, seen = EXCLUDED.seen`;
 
-/** Upsert functions and the file that defines them. Used by: indexer. */
+/** Upsert functions; `file` is the path of the file that defines them. Used by: indexer. */
 export const UPSERT_FUNCTIONS = `
-UNWIND $rows AS row
-MATCH (f:File {id: row.file})
-MERGE (fn:Function {id: row.id}) SET fn.name = row.name, fn.file = row.path, fn.line = row.line, fn.seen = $run
-MERGE (f)-[:DEFINES]->(fn)`;
+INSERT INTO fns (repo, id, name, file, line, seen)
+SELECT DISTINCT ON (x.id) $1::text, x.id, x.name, x.path, x.line, $3::text
+FROM jsonb_to_recordset($2::jsonb) AS x(id text, name text, path text, line int)
+ON CONFLICT (repo, id) DO UPDATE SET name = EXCLUDED.name, file = EXCLUDED.file, line = EXCLUDED.line, seen = EXCLUDED.seen`;
 
 /** Function-to-function call edges. `via` is "import" (resolved) or "name" (unique-name heuristic). Used by: indexer. */
 export const UPSERT_CALLS = `
-UNWIND $rows AS row
-MATCH (a:Function {id: row.from}), (b:Function {id: row.to})
-MERGE (a)-[c:CALLS]->(b) SET c.line = row.line, c.via = row.via, c.seen = $run`;
+INSERT INTO calls (repo, src, dst, line, via, seen)
+SELECT DISTINCT ON (x."from", x."to") $1::text, x."from", x."to", x.line, x.via, $3::text
+FROM jsonb_to_recordset($2::jsonb) AS x("from" text, "to" text, line int, via text)
+ON CONFLICT (repo, src, dst) DO UPDATE SET line = EXCLUDED.line, via = EXCLUDED.via, seen = EXCLUDED.seen`;
 
 /** Routes and their handler functions. Used by: indexer. */
 export const UPSERT_ROUTES = `
-UNWIND $rows AS row
-MATCH (fn:Function {id: row.handler})
-MERGE (rt:Route {id: row.id}) SET rt.method = row.method, rt.path = row.path, rt.file = row.file, rt.line = row.line, rt.seen = $run
-MERGE (rt)-[h:HANDLED_BY]->(fn) SET h.seen = $run`;
+INSERT INTO routes (repo, id, method, path, file, line, handler, seen)
+SELECT DISTINCT ON (x.id) $1::text, x.id, x.method, x.path, x.file, x.line, x.handler, $3::text
+FROM jsonb_to_recordset($2::jsonb) AS x(id text, method text, path text, file text, line int, handler text)
+ON CONFLICT (repo, id) DO UPDATE SET method = EXCLUDED.method, path = EXCLUDED.path, file = EXCLUDED.file, line = EXCLUDED.line, handler = EXCLUDED.handler, seen = EXCLUDED.seen`;
 
 /** CODEOWNERS team handles and the files they own. Used by: indexer. */
 export const UPSERT_OWNERS = `
-UNWIND $rows AS row
-MATCH (f:File {id: row.file})
-MERGE (t:Team {id: row.team}) SET t.handle = row.team, t.seen = $run
-MERGE (t)-[o:OWNS]->(f) SET o.seen = $run`;
+INSERT INTO owners (repo, team, file, seen)
+SELECT DISTINCT ON (x.team, x.file) $1::text, x.team, x.file, $3::text
+FROM jsonb_to_recordset($2::jsonb) AS x(team text, file text)
+ON CONFLICT (repo, team, file) DO UPDATE SET seen = EXCLUDED.seen`;
 
 /**
- * API surface, created on demand by the indexer and in full by the SDK differ; both MERGE the same ids:
- * Provider -HAS-> Resource (-HAS-> Resource)* -HAS-> Operation -HAS-> Param -HAS-> Value.
+ * API surface, created on demand by the indexer and in full by the SDK differ; both upsert the same ids:
+ * provider > resource (> resource)* > operation > param > value, each row pointing at its parent.
  * Resources are written one depth level per call so each parent already exists.
  * Used by: indexer, SDK differ.
  */
 export const UPSERT_PROVIDERS = `
-UNWIND $rows AS row
-MERGE (p:Provider {id: row.id}) SET p.name = row.name`;
+INSERT INTO surface (repo, id, kind, name)
+SELECT DISTINCT ON (x.id) $1::text, x.id, 'provider', x.name
+FROM jsonb_to_recordset($2::jsonb) AS x(id text, name text)
+ON CONFLICT (repo, id) DO UPDATE SET name = EXCLUDED.name`;
 
 export const UPSERT_RESOURCES = `
-UNWIND $rows AS row
-MERGE (r:Resource {id: row.id}) SET r.name = row.name, r.provider = row.provider
-WITH row, r
-OPTIONAL MATCH (pp:Provider {id: row.parent})
-OPTIONAL MATCH (pr:Resource {id: row.parent})
-WITH r, coalesce(pp, pr) AS parent
-MERGE (parent)-[:HAS]->(r)`;
+INSERT INTO surface (repo, id, kind, name, provider, parent)
+SELECT DISTINCT ON (x.id) $1::text, x.id, 'resource', x.name, x.provider, x.parent
+FROM jsonb_to_recordset($2::jsonb) AS x(id text, name text, provider text, parent text)
+ON CONFLICT (repo, id) DO UPDATE SET name = EXCLUDED.name, provider = EXCLUDED.provider, parent = EXCLUDED.parent`;
 
 export const UPSERT_OPERATIONS = `
-UNWIND $rows AS row
-MATCH (r:Resource {id: row.parent})
-MERGE (o:Operation {id: row.id}) SET o.name = row.name, o.provider = row.provider
-MERGE (r)-[:HAS]->(o)`;
+INSERT INTO surface (repo, id, kind, name, provider, parent)
+SELECT DISTINCT ON (x.id) $1::text, x.id, 'operation', x.name, x.provider, x.parent
+FROM jsonb_to_recordset($2::jsonb) AS x(id text, name text, provider text, parent text)
+ON CONFLICT (repo, id) DO UPDATE SET name = EXCLUDED.name, provider = EXCLUDED.provider, parent = EXCLUDED.parent`;
 
 export const UPSERT_PARAMS = `
-UNWIND $rows AS row
-MATCH (o:Operation {id: row.op})
-MERGE (pa:Param {id: row.id}) SET pa.name = row.name
-MERGE (o)-[:HAS]->(pa)`;
+INSERT INTO surface (repo, id, kind, name, parent)
+SELECT DISTINCT ON (x.id) $1::text, x.id, 'param', x.name, x.op
+FROM jsonb_to_recordset($2::jsonb) AS x(id text, name text, op text)
+ON CONFLICT (repo, id) DO UPDATE SET name = EXCLUDED.name, parent = EXCLUDED.parent`;
 
-/** Call sites, the operation they invoke, the params they use and the literal values they pass. Used by: indexer. */
+/** Call sites and the operation they invoke. Params: repo, rows, run. Used by: indexer. */
 export const UPSERT_CALL_SITES = `
-UNWIND $rows AS row
-MATCH (fn:Function {id: row.fn}), (o:Operation {id: row.op})
-MERGE (cs:CallSite {id: row.id})
-SET cs.file = row.file, cs.line = row.line, cs.snippet = row.snippet, cs.provider = row.provider,
-    cs.sdk_version = row.sdk_version, cs.binding = row.binding, cs.seen = $run
-MERGE (fn)-[h:HAS_CALL_SITE]->(cs) SET h.seen = $run
-MERGE (cs)-[i:INVOKES]->(o) SET i.seen = $run`;
+WITH x AS (
+  SELECT DISTINCT ON (id) * FROM jsonb_to_recordset($2::jsonb)
+  AS x(id text, fn text, op text, file text, line int, snippet text, provider text, sdk_version text, binding text)
+), cs AS (
+  INSERT INTO call_sites (repo, id, fn, file, line, snippet, provider, sdk_version, binding, seen)
+  SELECT $1::text, id, fn, file, line, snippet, provider, sdk_version, binding, $3::text FROM x
+  ON CONFLICT (repo, id) DO UPDATE SET fn = EXCLUDED.fn, file = EXCLUDED.file, line = EXCLUDED.line, snippet = EXCLUDED.snippet,
+    provider = EXCLUDED.provider, sdk_version = EXCLUDED.sdk_version, binding = EXCLUDED.binding, seen = EXCLUDED.seen
+)
+INSERT INTO call_refs (repo, cs, target, rel, seen) SELECT $1::text, id, op, 'INVOKES', $3::text FROM x
+ON CONFLICT (repo, cs, target, rel) DO UPDATE SET seen = EXCLUDED.seen`;
 
 /** Param use by a call site; `binding` is literal | dynamic. Used by: indexer. */
 export const UPSERT_USES = `
-UNWIND $rows AS row
-MATCH (cs:CallSite {id: row.cs}), (pa:Param {id: row.param})
-MERGE (cs)-[u:USES]->(pa) SET u.binding = row.binding, u.seen = $run`;
+INSERT INTO call_refs (repo, cs, target, rel, binding, seen)
+SELECT DISTINCT ON (x.cs, x.param) $1::text, x.cs, x.param, 'USES', x.binding, $3::text
+FROM jsonb_to_recordset($2::jsonb) AS x(cs text, param text, binding text)
+ON CONFLICT (repo, cs, target, rel) DO UPDATE SET binding = EXCLUDED.binding, seen = EXCLUDED.seen`;
 
-/** Literal values passed by a call site; `role` primary | fallback and `order` form the fallback chain. Used by: indexer. */
+/** Literal values passed by a call site; `role` primary | fallback and `ord` form the fallback chain. Used by: indexer. */
 export const UPSERT_PASSES = `
-UNWIND $rows AS row
-MATCH (cs:CallSite {id: row.cs}), (pa:Param {id: row.param})
-MERGE (v:Value {id: row.id}) SET v.value = row.value, v.pinned = row.pinned
-MERGE (pa)-[:HAS]->(v)
-MERGE (cs)-[e:PASSES]->(v) SET e.role = row.role, e.order = row.order, e.seen = $run`;
+WITH x AS (
+  SELECT DISTINCT ON (cs, id) * FROM jsonb_to_recordset($2::jsonb)
+  AS x(cs text, param text, id text, value text, pinned boolean, role text, ord int)
+), v AS (
+  INSERT INTO surface (repo, id, kind, parent, value, pinned)
+  SELECT DISTINCT ON (id) $1::text, id, 'value', param, value, pinned FROM x
+  ON CONFLICT (repo, id) DO UPDATE SET value = EXCLUDED.value, pinned = EXCLUDED.pinned, parent = EXCLUDED.parent
+)
+INSERT INTO call_refs (repo, cs, target, rel, role, ord, seen) SELECT $1::text, cs, id, 'PASSES', role, ord, $3::text FROM x
+ON CONFLICT (repo, cs, target, rel) DO UPDATE SET role = EXCLUDED.role, ord = EXCLUDED.ord, seen = EXCLUDED.seen`;
 
-/** Remove code-layer nodes and edges not seen in this run (deleted files, moved lines). Used by: indexer. */
+/** Remove code-layer rows not seen in this run (deleted files, moved lines). Params: repo, run. Used by: indexer. */
 export const DELETE_STALE = [
-  `MATCH (n) WHERE (n:File OR n:Function OR n:Route OR n:CallSite OR n:Team) AND n.seen <> $run DETACH DELETE n`,
-  `MATCH ()-[e:CALLS|HANDLED_BY|OWNS|HAS_CALL_SITE|INVOKES|USES|PASSES]->() WHERE e.seen <> $run DELETE e`,
+  `DELETE FROM files WHERE repo = $1 AND seen <> $2`,
+  `DELETE FROM fns WHERE repo = $1 AND seen <> $2`,
+  `DELETE FROM routes WHERE repo = $1 AND seen <> $2`,
+  `DELETE FROM call_sites WHERE repo = $1 AND seen <> $2`,
+  `DELETE FROM owners WHERE repo = $1 AND seen <> $2`,
+  `DELETE FROM calls WHERE repo = $1 AND seen <> $2`,
+  `DELETE FROM call_refs WHERE repo = $1 AND seen <> $2`,
 ];
 
 // ---------------------------------------------------------------------------
-// Change layer. ChangeEvents attach to any surface level (Operation, Param, Value),
+// Change layer. Changes attach to any surface level (operation, param, value),
 // so a change reaches every call site beneath its target.
 // ---------------------------------------------------------------------------
 
-/** Upsert a change event and the release that introduced it. Used by: SDK differ, lifecycle sync. */
+/**
+ * Upsert a change event and point it at its target. Params: repo, id, kind, severity, summary, provider, source, source_url,
+ * effective_date, now, target. Used by: SDK differ, lifecycle sync.
+ */
 export const UPSERT_CHANGE = `
-MERGE (c:ChangeEvent {id: $id})
-SET c.kind = $kind, c.severity = $severity, c.summary = $summary, c.provider = $provider,
-    c.source = $source, c.source_url = $source_url, c.effective_date = $effective_date, c.seen_at = $now
-WITH c
-MATCH (t {id: $target})
-WHERE t:Operation OR t:Param OR t:Value
-MERGE (c)-[:AFFECTS]->(t)`;
+WITH c AS (
+  INSERT INTO changes (repo, id, kind, severity, summary, provider, source, source_url, effective_date, seen_at)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+  ON CONFLICT (repo, id) DO UPDATE SET kind = EXCLUDED.kind, severity = EXCLUDED.severity, summary = EXCLUDED.summary,
+    provider = EXCLUDED.provider, source = EXCLUDED.source, source_url = EXCLUDED.source_url, effective_date = EXCLUDED.effective_date, seen_at = EXCLUDED.seen_at
+)
+INSERT INTO change_targets (repo, change, target, rel)
+SELECT $1::text, $2::text, s.id, 'AFFECTS' FROM surface s WHERE s.repo = $1 AND s.id = $11 AND s.kind IN ('operation', 'param', 'value')
+ON CONFLICT DO NOTHING`;
 
-/** Link a change to its SDK release. Used by: SDK differ. */
+/** Link a change to its SDK release. Params: repo, id, package, ecosystem, version, from, change. Used by: SDK differ. */
 export const UPSERT_RELEASE = `
-MATCH (c:ChangeEvent {id: $change})
-MERGE (r:SdkRelease {id: $id}) SET r.package = $package, r.ecosystem = $ecosystem, r.version = $version, r.from = $from
-MERGE (r)-[:INTRODUCES]->(c)`;
+WITH r AS (
+  INSERT INTO releases (repo, id, package, ecosystem, version, from_version) VALUES ($1, $2, $3, $4, $5, $6)
+  ON CONFLICT (repo, id) DO UPDATE SET package = EXCLUDED.package, ecosystem = EXCLUDED.ecosystem, version = EXCLUDED.version, from_version = EXCLUDED.from_version
+)
+UPDATE changes SET release = $2 WHERE repo = $1 AND id = $7`;
 
-/** Link a change to what replaces it (a param or value). Used by: SDK differ, lifecycle sync. */
+/** Link a change to what replaces it (an operation, param or value). Params: repo, change, target. Used by: SDK differ, lifecycle sync. */
 export const UPSERT_REPLACEMENT = `
-MATCH (c:ChangeEvent {id: $change}), (t {id: $target})
-WHERE t:Operation OR t:Param OR t:Value
-MERGE (c)-[:REPLACEMENT]->(t)`;
+INSERT INTO change_targets (repo, change, target, rel)
+SELECT $1::text, c.id, s.id, 'REPLACEMENT' FROM changes c, surface s
+WHERE c.repo = $1 AND c.id = $2 AND s.repo = $1 AND s.id = $3 AND s.kind IN ('operation', 'param', 'value')
+ON CONFLICT DO NOTHING`;
 
 /** Operations invoked anywhere in this repo, so SDK diffs only ingest changes that can matter. Used by: watcher. */
 export const USED_OPERATIONS = `
-MATCH (cs:CallSite)-[:INVOKES]->(o:Operation)
-RETURN DISTINCT o.id AS id, o.provider AS provider, collect(DISTINCT cs.sdk_version) AS versions, collect(DISTINCT cs.file) AS files`;
+SELECT o.id, o.provider,
+  COALESCE(array_agg(DISTINCT cs.sdk_version) FILTER (WHERE cs.sdk_version IS NOT NULL), '{}') AS versions,
+  array_agg(DISTINCT cs.file) AS files
+FROM call_refs r
+JOIN call_sites cs ON cs.repo = r.repo AND cs.id = r.cs
+JOIN surface o ON o.repo = r.repo AND o.id = r.target AND o.kind = 'operation'
+WHERE r.repo = $1 AND r.rel = 'INVOKES'
+GROUP BY o.id, o.provider`;
 
-/** Model values a repo passes for one provider (lifecycle data matches against these). Used by: lifecycle sync. */
+/** Model values a repo passes for one provider (lifecycle data matches against these). Params: repo, provider, param. Used by: lifecycle sync. */
 export const MODEL_VALUES = `
-MATCH (o:Operation {provider: $provider})-[:HAS]->(pa:Param {name: $param})-[:HAS]->(v:Value)
-RETURN v.id AS id, v.value AS value, pa.id AS param`;
+SELECT v.id, v.value, pa.id AS param
+FROM surface v
+JOIN surface pa ON pa.repo = v.repo AND pa.id = v.parent AND pa.kind = 'param' AND pa.name = $3
+JOIN surface o ON o.repo = v.repo AND o.id = pa.parent AND o.kind = 'operation' AND o.provider = $2
+WHERE v.repo = $1 AND v.kind = 'value'`;
 
-/** Record what a rolling alias resolves to; the target is a pinned Value under the same Param. Used by: lifecycle sync. */
+/** Record what a rolling alias resolves to; the target is a pinned value under the same param. Params: repo, alias, param, target, value, source_url. Used by: lifecycle sync. */
 export const UPSERT_ALIAS = `
-MATCH (alias:Value {id: $alias}), (pa:Param {id: $param})
-MERGE (t:Value {id: $target}) SET t.value = $value, t.pinned = true
-MERGE (pa)-[:HAS]->(t)
-MERGE (alias)-[r:RESOLVES_TO]->(t) SET r.source_url = $source_url`;
+WITH t AS (
+  INSERT INTO surface (repo, id, kind, parent, value, pinned) VALUES ($1, $4, 'value', $3, $5, true)
+  ON CONFLICT (repo, id) DO UPDATE SET value = EXCLUDED.value, pinned = true, parent = EXCLUDED.parent
+)
+INSERT INTO aliases (repo, alias, target, source_url) VALUES ($1, $2, $4, $6)
+ON CONFLICT (repo, alias, target) DO UPDATE SET source_url = EXCLUDED.source_url`;
 
-/** Ensure a Value node exists (replacement targets). Used by: lifecycle sync. */
+/** Ensure a value exists (replacement targets). Params: repo, param, id, value, pinned. Used by: lifecycle sync. */
 export const UPSERT_VALUE = `
-MATCH (pa:Param {id: $param})
-MERGE (v:Value {id: $id}) SET v.value = $value, v.pinned = $pinned
-MERGE (pa)-[:HAS]->(v)`;
+INSERT INTO surface (repo, id, kind, parent, value, pinned) VALUES ($1, $3, 'value', $2, $4, $5)
+ON CONFLICT (repo, id) DO UPDATE SET value = EXCLUDED.value, pinned = EXCLUDED.pinned, parent = EXCLUDED.parent`;
+
+/** Changes that can produce findings (everything but notices). Used by: sync_changes. */
+export const ACTIONABLE_CHANGES = `SELECT id, summary FROM changes WHERE repo = $1 AND kind <> 'added' ORDER BY id`;
 
 // ---------------------------------------------------------------------------
 // Impact: the multi-hop join.
-//   down:  ChangeEvent -AFFECTS-> surface node -HAS*-> ... <-[RESOLVES_TO]- alias <-USES|PASSES|INVOKES- CallSite
-//   up:    CallSite <-HAS_CALL_SITE- Function <-CALLS*- Function <-HANDLED_BY- Route ; File <-OWNS- Team
+//   down:  change -AFFECTS-> surface node -HAS*-> leaf <-RESOLVES_TO- alias <-USES|PASSES|INVOKES- call site
+//   up:    call site <- function <-CALLS*- function <-HANDLED_BY- route ; file <-OWNS- team
+// Both halves are recursive CTEs; the walked nodes come back with the rows so the path can be rendered.
 // ---------------------------------------------------------------------------
 
 /**
  * Call sites a change reaches, walking down the surface hierarchy (and through rolling aliases).
- * Returns the downward path (change -> ... -> call site). Used by: blast_radius, watcher.
+ * Each row is one way in: the downward walk (change target to leaf, as nodes), the edge into the call site and the alias, if any.
+ * Params: repo, change. Used by: blast_radius, watcher.
  */
 export const IMPACT_DOWN = `
-MATCH (c:ChangeEvent {id: $change})-[:AFFECTS]->(s)
-MATCH down = (s)-[:HAS*0..4]->(leaf)
-MATCH via = (cs:CallSite)-[:INVOKES|USES|PASSES]->()-[:RESOLVES_TO*0..1]->(leaf)
-RETURN c, cs.id AS callsite, nodes(down) AS down, relationships(down) AS downEdges, nodes(via) AS via, relationships(via) AS viaEdges`;
+WITH RECURSIVE down (ids, leaf, depth) AS (
+  SELECT ARRAY[t.target], t.target, 0 FROM change_targets t WHERE t.repo = $1 AND t.change = $2 AND t.rel = 'AFFECTS'
+  UNION ALL
+  SELECT d.ids || s.id, s.id, d.depth + 1 FROM down d JOIN surface s ON s.repo = $1 AND s.parent = d.leaf WHERE d.depth < 4
+)
+SELECT
+  (SELECT to_jsonb(c) FROM changes c WHERE c.repo = $1 AND c.id = $2) AS c,
+  x.cs AS callsite, x.rel,
+  (SELECT jsonb_agg(to_jsonb(s) ORDER BY u.ord) FROM unnest(d.ids) WITH ORDINALITY AS u(id, ord) JOIN surface s ON s.repo = $1 AND s.id = u.id) AS down,
+  (SELECT to_jsonb(s) FROM surface s WHERE s.repo = $1 AND s.id = x.alias) AS alias
+FROM down d
+CROSS JOIN LATERAL (
+  SELECT r.cs, r.rel, NULL::text AS alias FROM call_refs r WHERE r.repo = $1 AND r.target = d.leaf
+  UNION ALL
+  SELECT r.cs, r.rel, a.alias FROM aliases a JOIN call_refs r ON r.repo = a.repo AND r.target = a.alias WHERE a.repo = $1 AND a.target = d.leaf
+) x
+ORDER BY x.cs COLLATE "C", cardinality(d.ids) DESC, x.rel, x.alias`;
 
 /**
- * Routes and owners above a call site: every route whose handler reaches the call site's function.
- * Used by: blast_radius, explain_path, rank_findings.
+ * Routes and owners above a call site: every route whose handler reaches the call site's function, as the chain of
+ * functions from handler down to that function (at most 8 calls). Rows without a route mean none reaches it.
+ * Params: repo, callsite. Used by: blast_radius, explain_path, rank_findings.
  */
 export const IMPACT_UP = `
-MATCH (cs:CallSite {id: $callsite})<-[:HAS_CALL_SITE]-(f:Function)
-OPTIONAL MATCH up = (r:Route)-[:HANDLED_BY]->(:Function)-[:CALLS*0..8]->(f)
-OPTIONAL MATCH (t:Team)-[:OWNS]->(:File {path: cs.file})
-RETURN cs, f, r, up, collect(DISTINCT t.handle) AS owners`;
+WITH RECURSIVE chain (path, depth) AS (
+  SELECT ARRAY[cs.fn], 0 FROM call_sites cs WHERE cs.repo = $1 AND cs.id = $2
+  UNION ALL
+  SELECT ARRAY[c.src] || ch.path, ch.depth + 1 FROM chain ch JOIN calls c ON c.repo = $1 AND c.dst = ch.path[1]
+  WHERE ch.depth < 8 AND NOT c.src = ANY(ch.path)
+)
+SELECT to_jsonb(cs) AS cs, to_jsonb(f) AS f, x.route AS r,
+  (SELECT jsonb_agg(to_jsonb(fx) ORDER BY u.ord) FROM unnest(x.path) WITH ORDINALITY AS u(id, ord) JOIN fns fx ON fx.repo = $1 AND fx.id = u.id) AS chain,
+  ARRAY(SELECT o.team FROM owners o WHERE o.repo = $1 AND o.file = cs.file ORDER BY o.team COLLATE "C") AS owners
+FROM call_sites cs
+JOIN fns f ON f.repo = cs.repo AND f.id = cs.fn
+LEFT JOIN (SELECT to_jsonb(r) AS route, r.id AS route_id, ch.path, ch.depth FROM chain ch JOIN routes r ON r.repo = $1 AND r.handler = ch.path[1]) x ON TRUE
+WHERE cs.repo = $1 AND cs.id = $2
+ORDER BY x.depth, x.route_id COLLATE "C"`;
 
-/** Change events in this repo graph, optionally filtered. Used by: list_changes. */
+/** Change events in this repo, optionally filtered. Params: repo, kind, provider. Used by: list_changes. */
 export const LIST_CHANGES = `
-MATCH (c:ChangeEvent)
-WHERE ($kind IS NULL OR c.kind = $kind) AND ($provider IS NULL OR c.provider = $provider)
-OPTIONAL MATCH (c)-[:AFFECTS]->(t)
-OPTIONAL MATCH (c)-[:REPLACEMENT]->(rep)
-OPTIONAL MATCH (rel:SdkRelease)-[:INTRODUCES]->(c)
-RETURN c, collect(DISTINCT t.id) AS targets, collect(DISTINCT rep.id) AS replacements, rel.id AS release
-ORDER BY c.severity, c.id`;
+SELECT to_jsonb(c) AS c,
+  ARRAY(SELECT t.target FROM change_targets t WHERE t.repo = c.repo AND t.change = c.id AND t.rel = 'AFFECTS' ORDER BY t.target COLLATE "C") AS targets,
+  ARRAY(SELECT t.target FROM change_targets t WHERE t.repo = c.repo AND t.change = c.id AND t.rel = 'REPLACEMENT' ORDER BY t.target COLLATE "C") AS replacements,
+  c.release
+FROM changes c
+WHERE c.repo = $1 AND ($2::text IS NULL OR c.kind = $2) AND ($3::text IS NULL OR c.provider = $3)
+ORDER BY c.severity COLLATE "C", c.id COLLATE "C"`;
+
+/**
+ * The mechanical edit for a finding: its change's target, the replacement named by the change (if any), and the alias
+ * the call site actually passes when the target is a retired value. Params: repo, finding. Used by: open_pr, migrator.
+ */
+export const PLANNED_EDIT = `
+SELECT to_jsonb(t) AS t, to_jsonb(rep) AS rep, to_jsonb(al) AS alias
+FROM findings f
+JOIN change_targets a ON a.repo = f.repo AND a.change = f.change AND a.rel = 'AFFECTS'
+JOIN surface t ON t.repo = f.repo AND t.id = a.target
+LEFT JOIN change_targets rt ON rt.repo = f.repo AND rt.change = f.change AND rt.rel = 'REPLACEMENT'
+LEFT JOIN surface rep ON rep.repo = f.repo AND rep.id = rt.target
+LEFT JOIN LATERAL (
+  SELECT v.* FROM call_refs r JOIN aliases a2 ON a2.repo = r.repo AND a2.alias = r.target AND a2.target = t.id
+  JOIN surface v ON v.repo = r.repo AND v.id = r.target
+  WHERE r.repo = f.repo AND r.cs = f.callsite AND r.rel = 'PASSES' LIMIT 1
+) al ON TRUE
+WHERE f.repo = $1 AND f.id = $2`;
 
 // ---------------------------------------------------------------------------
 // Findings: one per (change, call site). Created by the watcher, claimed by migrators.
 // ---------------------------------------------------------------------------
 
-/** Create findings idempotently; status starts `open` and is never reset by a re-run. Used by: watcher. */
+/** Create findings idempotently; status starts `open` and is never reset by a re-run. Params: repo, rows, now. Used by: watcher. */
 export const UPSERT_FINDINGS = `
-UNWIND $rows AS row
-MATCH (c:ChangeEvent {id: row.change}), (cs:CallSite {id: row.callsite})
-MERGE (f:Finding {id: row.id})
-ON CREATE SET f.status = 'open', f.created_at = $now
-SET f.kind = c.kind, f.severity = c.severity, f.routes = row.routes, f.owners = row.owners, f.summary = row.summary
-MERGE (f)-[:AT]->(cs)
-MERGE (f)-[:CAUSED_BY]->(c)
-RETURN count(f) AS n`;
+INSERT INTO findings (repo, id, change, callsite, status, created_at, kind, severity, routes, owners, summary)
+SELECT DISTINCT ON (x.id) $1::text, x.id, x.change, x.callsite, 'open', $3::text, c.kind, c.severity, x.routes, x.owners, x.summary
+FROM jsonb_to_recordset($2::jsonb) AS x(id text, change text, callsite text, routes jsonb, owners jsonb, summary text)
+JOIN changes c ON c.repo = $1 AND c.id = x.change
+JOIN call_sites cs ON cs.repo = $1 AND cs.id = x.callsite
+ON CONFLICT (repo, id) DO UPDATE SET kind = EXCLUDED.kind, severity = EXCLUDED.severity, routes = EXCLUDED.routes, owners = EXCLUDED.owners, summary = EXCLUDED.summary`;
 
-/** Findings with their call site and change. Used by: rank_findings, migration_batches, explain_path, migrator. */
+/** Findings with their call site and change. Params: repo, status, id. Used by: rank_findings, migration_batches, explain_path, migrator. */
 export const LIST_FINDINGS = `
-MATCH (f:Finding)-[:AT]->(cs:CallSite), (f)-[:CAUSED_BY]->(c:ChangeEvent)
-WHERE ($status IS NULL OR f.status = $status) AND ($id IS NULL OR f.id = $id)
-RETURN f, cs, c
-ORDER BY f.id`;
+SELECT to_jsonb(f) AS f, to_jsonb(cs) AS cs, to_jsonb(c) AS c
+FROM findings f
+JOIN call_sites cs ON cs.repo = f.repo AND cs.id = f.callsite
+JOIN changes c ON c.repo = f.repo AND c.id = f.change
+WHERE f.repo = $1 AND ($2::text IS NULL OR f.status = $2) AND ($3::text IS NULL OR f.id = $3)
+ORDER BY f.id COLLATE "C"`;
 
 // ---------------------------------------------------------------------------
-// Algorithms
+// Graph algorithms. PageRank and connected components run in the application over these two edge lists.
 // ---------------------------------------------------------------------------
 
-/**
- * PageRank over the call graph: functions many paths flow into score higher. A finding's
- * criticality uses the highest-ranked function on its path. Used by: rank_findings.
- */
-export const PAGERANK = `
-CALL algo.pageRank('Function', 'CALLS') YIELD node, score
-RETURN node.id AS id, score`;
+/** Call edges, for PageRank: functions many paths flow into score higher. A finding's criticality uses the highest-ranked function on its path. Used by: rank_findings. */
+export const CALL_EDGES = `SELECT src, dst FROM calls WHERE repo = $1`;
 
-/** Functions on the call chain above a call site (for summing criticality). Used by: rank_findings. */
+/** Every function id (the PageRank node set). Used by: rank_findings. */
+export const FUNCTION_IDS = `SELECT id FROM fns WHERE repo = $1`;
+
+/** Functions on the call chain above a call site (for summing criticality). Params: repo, callsite. Used by: rank_findings. */
 export const CHAIN_FUNCTIONS = `
-MATCH (cs:CallSite {id: $callsite})<-[:HAS_CALL_SITE]-(f:Function)
-OPTIONAL MATCH (g:Function)-[:CALLS*1..8]->(f)
-RETURN f.id AS fn, collect(DISTINCT g.id) AS callers`;
+WITH RECURSIVE up (id, depth) AS (
+  SELECT cs.fn, 0 FROM call_sites cs WHERE cs.repo = $1 AND cs.id = $2
+  UNION
+  SELECT c.src, up.depth + 1 FROM up JOIN calls c ON c.repo = $1 AND c.dst = up.id WHERE up.depth < 8
+)
+SELECT (SELECT cs.fn FROM call_sites cs WHERE cs.repo = $1 AND cs.id = $2) AS fn,
+  COALESCE(array_agg(DISTINCT id) FILTER (WHERE depth > 0), '{}') AS callers
+FROM up`;
 
 /**
- * Batching edges: two findings belong in one fix when they share an owner team and either the same
- * change or the same function (e.g. a primary call and its fallback, or two changes on one call site). Rebuilt before each batching run. Used by: migration_batches.
+ * Batching edges: two open findings belong in one fix when they share an owner team and either the same
+ * change or the same function (e.g. a primary call and its fallback, or two changes on one call site).
+ * The application takes connected components over these pairs: each component is one migration batch. Used by: migration_batches.
  */
-export const REBUILD_SAME_FIX = [
-  `MATCH ()-[e:SAME_FIX]->() DELETE e`,
-  `MATCH (a:Finding)-[:CAUSED_BY]->(c:ChangeEvent)<-[:CAUSED_BY]-(b:Finding)
-   WHERE a.id < b.id AND a.owners = b.owners AND a.status <> 'done' AND b.status <> 'done'
-   MERGE (a)-[:SAME_FIX {why: 'same change, same owner'}]->(b)`,
-  `MATCH (a:Finding)-[:AT]->(:CallSite)<-[:HAS_CALL_SITE]-(fn:Function)-[:HAS_CALL_SITE]->(:CallSite)<-[:AT]-(b:Finding)
-   WHERE a.id < b.id AND a.owners = b.owners AND a.status <> 'done' AND b.status <> 'done'
-   MERGE (a)-[:SAME_FIX {why: 'same function, same owner'}]->(b)`,
-];
+export const SAME_FIX_PAIRS = `
+SELECT a.id AS a, b.id AS b
+FROM findings a JOIN findings b ON b.repo = a.repo AND a.id < b.id AND a.owners = b.owners
+WHERE a.repo = $1 AND a.status <> 'done' AND b.status <> 'done' AND (
+  a.change = b.change OR EXISTS (
+    SELECT 1 FROM call_sites x JOIN call_sites y ON y.repo = x.repo AND y.fn = x.fn
+    WHERE x.repo = a.repo AND x.id = a.callsite AND y.id = b.callsite))`;
 
-/** Weakly connected components over SAME_FIX: each component is one migration batch. Used by: migration_batches. */
-export const WCC_BATCHES = `
-CALL algo.WCC({nodeLabels: ['Finding'], relationshipTypes: ['SAME_FIX']}) YIELD node, componentId
-WHERE node.status <> 'done'
-RETURN componentId, collect(node.id) AS findings`;
-
-/** Persist the batch id on each finding. Used by: migration_batches. */
+/** Persist the batch id on each finding. Params: repo, rows. Used by: migration_batches. */
 export const SET_BATCH = `
-UNWIND $rows AS row MATCH (f:Finding {id: row.id}) SET f.batch = row.batch`;
+UPDATE findings f SET batch = x.batch FROM jsonb_to_recordset($2::jsonb) AS x(id text, batch text) WHERE f.repo = $1 AND f.id = x.id`;
 
 // ---------------------------------------------------------------------------
 // Coordination and memory
 // ---------------------------------------------------------------------------
 
 /**
- * Atomic claim: succeeds only if the finding is still open. FalkorDB executes writes to one graph
- * serially, so two agents can never both see `open`. Used by: claim_finding, migrator.
+ * Atomic claim: succeeds only if the finding is still open. The UPDATE re-checks the status under the row lock,
+ * so two agents can never both win, in one process or many. Params: repo, id, agent, now. Used by: claim_finding, migrator.
  */
 export const CLAIM = `
-MATCH (f:Finding {id: $id})
-WHERE f.status = 'open'
-SET f.status = 'claimed', f.claimed_by = $agent, f.claimed_at = $now
-RETURN f.id AS id`;
+UPDATE findings SET status = 'claimed', claimed_by = $3, claimed_at = $4
+WHERE repo = $1 AND id = $2 AND status = 'open'
+RETURNING id`;
 
 /** Who holds a finding (for a failed claim's message). Used by: claim_finding. */
-export const FINDING_STATUS = `MATCH (f:Finding {id: $id}) RETURN f.status AS status, f.claimed_by AS claimed_by, f.url AS url`;
+export const FINDING_STATUS = `SELECT status, claimed_by, url FROM findings WHERE repo = $1 AND id = $2`;
 
-/** Move a finding through its lifecycle: open -> claimed -> done | declined. Clears the agent holder: only CLAIM sets one. Used by: migrator, record_decision. */
+/** Move a finding through its lifecycle: open -> claimed -> done | declined. Clears the agent holder: only CLAIM sets one. Params: repo, id, status, url, now. Used by: migrator, record_decision. */
 export const SET_STATUS = `
-MATCH (f:Finding {id: $id}) SET f.status = $status, f.updated_at = $now, f.claimed_by = null
-WITH f WHERE $url IS NOT NULL SET f.url = $url`;
+UPDATE findings SET status = $3, updated_at = $5, claimed_by = NULL, url = COALESCE($4, url) WHERE repo = $1 AND id = $2`;
 
-/** Episodic memory: a decision about a finding, with who made it and from which client. Used by: record_decision. */
+/** Episodic memory: a decision about a finding, with who made it and from which client. Params: repo, id, finding, kind, reason, agent, client, now. Used by: record_decision. */
 export const RECORD_DECISION = `
-MATCH (f:Finding {id: $finding})
-CREATE (d:Decision {id: $id, kind: $kind, reason: $reason, agent: $agent, client: $client, at: $now})
-CREATE (d)-[:ON]->(f)
-RETURN d.id AS id`;
+INSERT INTO decisions (repo, id, finding, kind, reason, agent, client, at)
+SELECT $1, $2, f.id, $4, $5, $6, $7, $8 FROM findings f WHERE f.repo = $1 AND f.id = $3
+RETURNING id`;
 
-/** Procedural memory: a recipe that fixed a change, linked to where it worked. Used by: save_recipe, migrator. */
-export const SAVE_RECIPE = `
-MATCH (c:ChangeEvent {id: $change})
-MERGE (r:Recipe {id: $id})
-SET r.steps = $steps, r.from = $from, r.to = $to, r.created_by = $agent, r.at = $now, r.change_summary = c.summary
-MERGE (r)-[:FIXES]->(c)
-WITH r
-OPTIONAL MATCH (cs:CallSite {id: $callsite})
-FOREACH (_ IN CASE WHEN cs IS NULL THEN [] ELSE [1] END | MERGE (r)-[:WORKED_AT]->(cs))
-RETURN r.id AS id`;
-
-/** Publish a recipe to the shared graph, keyed by change id (ids are identical across repo graphs). A published recipe is never overwritten. Used by: publish_recipe. */
-export const PUBLISH_RECIPE = `
-MERGE (c:ChangeEvent {id: $change}) SET c.summary = $summary
-MERGE (r:Recipe {id: $id})
-ON CREATE SET r.steps = $steps, r.from = $from, r.to = $to, r.created_by = $agent, r.at = $now, r.origin = $origin, r.uses = 0
-MERGE (r)-[:FIXES]->(c)
-RETURN r.id AS id`;
-
-/** Recipe lookup by change id (repo graph or shared graph). Used by: recall, migrator. */
-export const RECIPES_FOR = `
-MATCH (r:Recipe)-[:FIXES]->(c:ChangeEvent)
-WHERE c.id IN $changes
-RETURN r, c.id AS change ORDER BY r.at DESC`;
-
-/** Episodic recall: decisions and sessions on the given findings (or the most recent ones). Used by: recall. */
+/** Decisions on the given findings, or on all of them when the list is empty. Params: repo, findings. Used by: recall. */
 export const RECALL = `
-MATCH (f:Finding)
-WHERE size($findings) = 0 OR f.id IN $findings
-OPTIONAL MATCH (d:Decision)-[:ON]->(f)
-OPTIONAL MATCH (s:Session)-[:DISCUSSED]->(f)
-WITH f, collect(DISTINCT d) AS decisions, collect(DISTINCT s) AS sessions
-WHERE size(decisions) > 0 OR size(sessions) > 0
-RETURN f.id AS finding, f.status AS status, f.summary AS summary, decisions, sessions`;
-
-/** Persistent conversation history: one Session per client connection. Used by: MCP server, agents. */
-export const UPSERT_SESSION = `
-MERGE (s:Session {id: $id})
-ON CREATE SET s.started_at = $now
-SET s.agent = $agent, s.client = $client, s.at = $now, s.summary = coalesce($summary, s.summary)`;
-
-/** Link a session to findings it touched. Used by: MCP server, agents. */
-export const SESSION_DISCUSSED = `
-MATCH (s:Session {id: $session}) UNWIND $findings AS fid MATCH (f:Finding {id: fid})
-MERGE (s)-[:DISCUSSED]->(f)`;
-
-/** Recent sessions in this repo (for a new session's opening recall). Used by: recall. */
-export const RECENT_SESSIONS = `
-MATCH (s:Session) WHERE s.id <> $exclude
-OPTIONAL MATCH (s)-[:DISCUSSED]->(f:Finding)
-RETURN s, collect(f.id) AS findings ORDER BY s.at DESC LIMIT 5`;
+SELECT finding, id, kind, reason, agent, client, at FROM decisions
+WHERE repo = $1 AND (cardinality($2::text[]) = 0 OR finding = ANY($2::text[]))
+ORDER BY at DESC, id COLLATE "C" LIMIT 50`;
