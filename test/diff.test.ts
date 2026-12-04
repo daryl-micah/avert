@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { lifecycleData } from '../src/changes.js';
 import { owners } from '../src/indexer/owners.js';
 import { isPinned } from '../src/surface/providers.js';
 import { diffSurfaces } from '../src/surface/sdk-diff.js';
@@ -37,5 +38,16 @@ describe('codeowners', () => {
     expect(own('checkout/src/billing.ts')).toEqual(['@acme/payments']);
     expect(own('support/app/llm.py')).toEqual(['@acme/support-ai']);
     expect(own('README.md')).toEqual([]);
+  });
+});
+
+describe('lifecycle data', () => {
+  it('every alias resolves to a dated model and cites a source', () => {
+    for (const lf of lifecycleData()) for (const a of lf.aliases ?? []) {
+      expect(lf.models.map((m) => m.id)).toContain(a.resolves_to);
+      expect(a.source_url).toMatch(/^https:/);
+    }
+    const openai = lifecycleData().find((l) => l.provider === 'openai')!;
+    expect(openai.aliases.find((a) => a.alias === 'gpt-4')?.resolves_to).toBe('gpt-4-0613');
   });
 });

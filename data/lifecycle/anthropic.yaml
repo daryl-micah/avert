@@ -3,8 +3,9 @@
 provider: anthropic
 param: model
 source_url: https://platform.claude.com/docs/en/about-claude/model-deprecations
-retrieved: 2026-10-16
+retrieved: 2026-12-03
 models:
+  - { id: claude-opus-4-5-20251101,   announced: 2026-11-23, retires: 2027-01-22, replacement: claude-opus-5-5 }
   - { id: claude-sonnet-4-5-20250929, announced: 2026-09-30, retires: 2026-11-30, replacement: claude-sonnet-5-5 }
   - { id: claude-opus-4-1-20250805,   announced: 2026-06-05, retires: 2026-08-05, replacement: claude-opus-4-8 }
   - { id: claude-sonnet-4-20250514,   announced: 2026-04-14, retires: 2026-06-15, replacement: claude-sonnet-5-5 }
@@ -32,3 +33,11 @@ aliases:
     resolves_to: claude-3-7-sonnet-20250219
     source_url: https://docs.anthropic.com/en/docs/about-claude/models
     note: Alias documented on Anthropic's models overview while Claude Sonnet 3.7 was active.
+  - alias: claude-opus-4-5
+    resolves_to: claude-opus-4-5-20251101
+    source_url: https://platform.claude.com/docs/en/about-claude/model-deprecations
+    note: The deprecations page says the Opus 4.5 retirement includes the ID without a date.
+  - alias: claude-sonnet-4-5
+    resolves_to: claude-sonnet-4-5-20250929
+    source_url: https://platform.claude.com/docs/en/about-claude/model-deprecations
+    note: The deprecations page says the Sonnet 4.5 retirement includes the ID without a date.
